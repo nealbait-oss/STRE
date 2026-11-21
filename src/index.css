@@ -1,0 +1,198 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================================
+   STRE Enterprise Monochromatic Design System
+   Industrial Swiss precision + SAP enterprise architecture
+   ============================================================================ */
+
+:root {
+  /* Minimalist Enterprise Dark Palette (SAP Dark) */
+  --bg-primary: #0b0d10;
+  --bg-secondary: #0f1217;
+  --bg-panel: #12151b;
+  --bg-elevated: #171b22;
+  --bg-hover: #1c212a;
+
+  --border-default: #1f242f;
+  --border-subtle: #181c25;
+  --border-strong: #323948;
+
+  --text-primary: #f5f5f5;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+  --pure-white: #ffffff;
+
+  /* Muted Semantic Signals (used strictly for operational state) */
+  --status-ok: #5e9e76;
+  --status-warn: #c4934a;
+  --status-danger: #c75b5b;
+
+  /* Structural Tokens */
+  --radius-ctrl: 4px;
+  --radius-panel: 6px;
+  --transition-fast: 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@layer base {
+  * {
+    border-color: var(--border-default);
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    max-width: 100vw;
+    overflow-x: hidden;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  :focus-visible {
+    outline: 1.5px solid #ffffff;
+    outline-offset: 1px;
+  }
+}
+
+.app-drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-no-drag,
+.app-drag-region button,
+.app-drag-region a,
+.app-drag-region input,
+.app-drag-region select,
+.app-drag-region textarea,
+.app-drag-region [role='button'] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision Monochromatic Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2b2b2b;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #444444;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@layer components {
+  .ent-panel {
+    background-color: #12151b;
+    border: 1px solid #1f242f;
+    border-radius: 6px;
+  }
+
+  .ent-surface {
+    background-color: #0f1217;
+    border: 1px solid #1f242f;
+    border-radius: 6px;
+  }
+
+  .ent-input {
+    height: 32px;
+    width: 100%;
+    border-radius: 4px;
+    border: 1px solid #1f242f;
+    background-color: #0b0d10;
+    padding: 0 10px;
+    font-size: 12.5px;
+    color: #f5f5f5;
+    transition: border-color var(--transition-fast);
+  }
+
+  .ent-input::placeholder {
+    color: #6b7280;
+  }
+
+  .ent-input:focus {
+    outline: none;
+    border-color: #ffffff;
+  }
+
+  .ent-textarea {
+    width: 100%;
+    border-radius: 4px;
+    border: 1px solid #1f242f;
+    background-color: #0b0d10;
+    padding: 8px 10px;
+    font-size: 12.5px;
+    color: #f5f5f5;
+    line-height: 1.45;
+    transition: border-color var(--transition-fast);
+  }
+
+  .ent-textarea::placeholder {
+    color: #6b7280;
+  }
+
+  .ent-textarea:focus {
+    outline: none;
+    border-color: #ffffff;
+  }
+
+  .ent-label {
+    display: block;
+    margin-bottom: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #9ca3af;
+  }
+
+  .ent-code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: #d4d4d4;
+  }
+
+  .ent-progress-track {
+    height: 3px;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 2px;
+    background-color: #1f242f;
+  }
+
+  .ent-progress-bar {
+    height: 100%;
+    border-radius: 2px;
+    transition: width 220ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}

@@ -1,0 +1,33 @@
+appId: com.stre.enterprise
+productName: STRE
+copyright: Copyright © 2026 STRE Enterprise
+
+directories:
+  output: dist-win
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - public/stre-icon.ico
+
+win:
+  icon: public/stre-icon.ico
+  artifactName: "${productName}-${version}-win-${arch}.${ext}"
+  target:
+    - target: portable
+      arch:
+        - x64
+    - target: nsis
+      arch:
+        - x64
+
+portable:
+  artifactName: "${productName}-${version}-Portable.exe"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: STRE

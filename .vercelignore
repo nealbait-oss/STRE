@@ -1,0 +1,9 @@
+node_modules
+dist-win
+release
+STRE-Desktop-Release
+src-tauri
+electron
+*.exe
+*.msi
+*.blockmap

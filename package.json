@@ -1,0 +1,44 @@
+{
+  "name": "stre-enterprise",
+  "version": "1.0.0",
+  "description": "STRE (Strategic Task & Resource Engine) — Ejecutable Windows (.exe) + Módulo Web Responsivo PWA",
+  "main": "electron/main.cjs",
+  "author": "STRE Enterprise Architecture",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "dev:web": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "dev:win": "concurrently -k -n VITE,WIN -c cyan,white \"vite\" \"wait-on tcp:5173 && cross-env NODE_ENV=development electron .\"",
+    "build:win": "npm run build:web && electron-builder --config electron-builder.yml --win",
+    "electron:dev": "npm run dev:win",
+    "electron:start": "electron .",
+    "electron:build": "npm run build:win",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.47.10",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  }
+}
