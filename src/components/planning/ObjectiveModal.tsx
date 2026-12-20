@@ -4,6 +4,8 @@ import { Modal } from '../common/Modal';
 import { Button } from '../ui/Button';
 import { FieldGroup } from '../ui/FormControls';
 import { useStreStore } from '../../store/useStreStore';
+import { useAuthRole } from '../../hooks/useAuthRole';
+import { getMemberDisplayTitle } from '../../services/rolesService';
 import { MetricUnit, Objective } from '../../types/stre';
 
 interface ObjectiveModalProps {
@@ -26,8 +28,8 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
   const updateObjective = useStreStore((s) => s.updateObjective);
   const deleteObjective = useStreStore((s) => s.deleteObjective);
 
-  const isGerente = currentProfile?.role === 'gerente';
-  const isJefe = currentProfile?.role === 'jefe';
+  const { companyRoles, canManageObjectives, canManageCompany, canViewAllKpis } = useAuthRole();
+  const isScopedDept = !canViewAllKpis && !canManageCompany;
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -38,11 +40,15 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
   const [targetValue, setTargetValue] = useState(100);
   const [deadline, setDeadline] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setError('');
+    setConfirmDelete(false);
+    setDeleting(false);
     if (objective) {
       setTitle(objective.title);
       setDescription(objective.description);
@@ -58,7 +64,7 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
       setTitle('');
       setDescription('');
       setDepartmentId(
-        isJefe ? currentProfile?.department_id ?? '' : departments[0]?.id ?? ''
+        isScopedDept ? currentProfile?.department_id ?? '' : departments[0]?.id ?? ''
       );
       setOwnerId(currentProfile?.id ?? profiles[0]?.id ?? '');
       setMetricUnit('%');
@@ -66,7 +72,7 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
       setTargetValue(100);
       setDeadline(defDate.toISOString().slice(0, 10));
     }
-  }, [open, objective, departments, profiles, currentProfile, isJefe]);
+  }, [open, objective, departments, profiles, currentProfile, isScopedDept]);
 
   const submitForm = async (launchAI: boolean) => {
     setError('');
@@ -152,17 +158,17 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
           />
         </FieldGroup>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <FieldGroup label="Departamento">
             <select
               value={departmentId}
-              disabled={isJefe}
+              disabled={isScopedDept}
               onChange={(e) => setDepartmentId(e.target.value)}
               className="ent-input disabled:opacity-60"
             >
-              {!isJefe && <option value="">General (Empresa)</option>}
+              {!isScopedDept && <option value="">General (Empresa)</option>}
               {departments
-                .filter((d) => !isJefe || d.id === currentProfile?.department_id)
+                .filter((d) => !isScopedDept || d.id === currentProfile?.department_id)
                 .map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
@@ -180,14 +186,14 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
               <option value="">Sin asignar</option>
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.full_name} ({p.job_title})
+                  {p.full_name} ({getMemberDisplayTitle(p, companyRoles)})
                 </option>
               ))}
             </select>
           </FieldGroup>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <FieldGroup label="Unidad">
             <select
               value={metricUnit}
@@ -204,7 +210,10 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
               type="number"
               step="any"
               value={currentValue}
-              onChange={(e) => setCurrentValue(Number(e.target.value))}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) setCurrentValue(parsed);
+              }}
               className="ent-input font-mono"
             />
           </FieldGroup>
@@ -215,7 +224,10 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
               required
               min={0.1}
               value={targetValue}
-              onChange={(e) => setTargetValue(Number(e.target.value))}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) setTargetValue(parsed);
+              }}
               className="ent-input font-mono"
             />
           </FieldGroup>
@@ -231,22 +243,51 @@ export const ObjectiveModal: React.FC<ObjectiveModalProps> = ({
           />
         </FieldGroup>
 
-        {error && <p className="text-[12px] text-[#C75B5B]">{error}</p>}
+        {error && <p className="text-[12px] text-[#DC2626]">{error}</p>}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#262626] pt-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-3.5">
           <div>
-            {objective && isGerente && (
-              <Button
-                variant="destructive"
-                size="xs"
-                onClick={() => {
-                  void deleteObjective(objective).then(onClose);
-                }}
-              >
-                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                Eliminar
-              </Button>
-            )}
+            {objective &&
+              canManageObjectives &&
+              (confirmDelete ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[#DC2626]">¿Eliminar meta?</span>
+                  <Button
+                    variant="destructive"
+                    size="xs"
+                    loading={deleting}
+                    onClick={() => {
+                      if (deleting) return;
+                      setDeleting(true);
+                      void deleteObjective(objective)
+                        .then(onClose)
+                        .finally(() => {
+                          setDeleting(false);
+                          setConfirmDelete(false);
+                        });
+                    }}
+                  >
+                    Sí
+                  </Button>
+                  <Button
+                    variant="tertiary"
+                    size="xs"
+                    disabled={deleting}
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    No
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="destructive"
+                  size="xs"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  Eliminar
+                </Button>
+              ))}
           </div>
 
           <div className="flex items-center gap-2">

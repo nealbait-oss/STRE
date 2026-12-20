@@ -12,19 +12,19 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'bg-[#FFFFFF] text-[#0A0A0A] border border-[#FFFFFF] hover:bg-[#E5E5E5] hover:border-[#E5E5E5] active:bg-[#D4D4D4]',
+    'bg-[#2563EB] text-[#FFFFFF] border border-[#2563EB] hover:bg-[#1D4ED8] hover:border-[#1D4ED8] active:bg-[#1E40AF]',
   secondary:
-    'bg-[#1A1A1A] text-[#F5F5F5] border border-[#303030] hover:bg-[#222222] hover:border-[#484848] active:bg-[#2A2A2A]',
+    'bg-[#FFFFFF] text-[#0F172A] border border-[#E2E8F0] hover:bg-[#F8FAFC] hover:border-[#CBD5E1] active:bg-[#F1F5F9]',
   tertiary:
-    'bg-transparent text-[#A0A0A0] border border-transparent hover:bg-[#202020] hover:text-[#F5F5F5]',
+    'bg-transparent text-[#475569] border border-transparent hover:bg-[#F1F5F9] hover:text-[#0F172A]',
   destructive:
-    'bg-[#1A1A1A] text-[#C75B5B] border border-[#4D2626] hover:bg-[#261616] hover:border-[#7A3838]',
+    'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] hover:bg-[#FEE2E2] hover:border-[#FCA5A5]',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  xs: 'h-7 px-2.5 text-[11.5px] gap-1.5',
-  sm: 'h-8 px-3 text-[12px] gap-1.5',
-  md: 'h-9 px-3.5 text-[12.5px] gap-2',
+  xs: 'min-h-[44px] md:min-h-0 md:h-8 px-3.5 md:px-3 text-[13px] md:text-[12px] gap-1.5 rounded-xl md:rounded-lg',
+  sm: 'min-h-[44px] md:min-h-0 md:h-9 px-4 md:px-3.5 text-[13.5px] md:text-[13px] gap-1.5 rounded-xl',
+  md: 'min-h-[44px] md:min-h-0 h-11 md:h-10 px-4 text-[14px] md:text-[13.5px] gap-2 rounded-xl',
 };
 
 export const Button: React.FC<ButtonProps> = ({
@@ -41,7 +41,7 @@ export const Button: React.FC<ButtonProps> = ({
     <button
       type={type}
       disabled={disabled || loading}
-      className={`inline-flex shrink-0 items-center justify-center rounded-[4px] font-medium whitespace-nowrap transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center font-semibold whitespace-nowrap transition-all duration-150 disabled:opacity-45 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...rest}
     >
       {loading && <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" strokeWidth={1.75} />}

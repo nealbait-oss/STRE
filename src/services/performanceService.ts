@@ -1,4 +1,5 @@
-import { Department, Task, UserProfile } from '../types/stre';
+import { Department, Objective, Task, UserProfile } from '../types/stre';
+import { computeObjectiveProgress } from './objectivesService';
 import { isTaskOverdue } from './tasksService';
 
 export interface OperarioPerformance {
@@ -201,4 +202,193 @@ export function formatValidationSpeed(hours: number | null): string {
   if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} min`;
   if (hours < 24) return `${hours.toFixed(1)} h`;
   return `${(hours / 24).toFixed(1)} d`;
+}
+
+export interface ExecutiveWeeklyPoint {
+  idx: number;
+  label: string;
+  dateRange: string;
+  value: number;
+  completed: number;
+  total: number;
+  isCurrentWeek: boolean;
+}
+
+export interface ExecutiveAreaComplianceRow {
+  id: string;
+  name: string;
+  doneTasks: number;
+  totalTasks: number;
+  pendingVal: number;
+  overdue: number;
+  objectivesCount: number;
+  compliancePct: number;
+}
+
+function formatShortDateEs(date: Date): string {
+  return date
+    .toLocaleDateString('es-PE', { day: '2-digit', month: 'short' })
+    .replace(/\.+$/, '')
+    .trim();
+}
+
+/**
+ * Calcula la evolución semanal real de cumplimiento acumulado sobre tareas (S1..S8,
+ * siendo S8 la semana actual en curso). Cada corte mide:
+ * (Tareas completadas hasta ese corte / Total de tareas creadas hasta ese corte) * 100.
+ */
+export function computeExecutiveWeeklySeries(
+  tasks: Task[],
+  now: Date = new Date()
+): ExecutiveWeeklyPoint[] {
+  const day = now.getDay();
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  const currentWeekStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + diffToMonday,
+    0,
+    0,
+    0,
+    0
+  );
+
+  const parsedTasks = tasks.map((t) => {
+    const createdRaw = Date.parse(t.created_at);
+    const createdMs = Number.isNaN(createdRaw) ? 0 : createdRaw;
+    let completedMs: number | null = null;
+    if (t.status === 'completado') {
+      const doneRaw = Date.parse(t.approved_at || t.completed_at || t.created_at);
+      completedMs = Number.isNaN(doneRaw) ? createdMs : doneRaw;
+    }
+    return {
+      isDone: t.status === 'completado',
+      createdMs,
+      completedMs,
+    };
+  });
+
+  const series: ExecutiveWeeklyPoint[] = [];
+
+  for (let i = 0; i < 8; i++) {
+    const weekStart = new Date(currentWeekStart);
+    weekStart.setDate(currentWeekStart.getDate() - (7 - i) * 7);
+    weekStart.setHours(0, 0, 0, 0);
+
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekStart.getDate() + 6);
+    weekEnd.setHours(23, 59, 59, 999);
+
+    const isCurrentWeek = i === 7;
+    // En S8 usamos Infinity para evitar desfases de segundos entre reloj del navegador y PostgreSQL
+    const cutoffMs = isCurrentWeek ? Number.POSITIVE_INFINITY : weekEnd.getTime();
+
+    let total = 0;
+    let completed = 0;
+
+    for (const item of parsedTasks) {
+      if (item.createdMs <= cutoffMs) {
+        total += 1;
+        if (item.isDone && item.completedMs !== null && item.completedMs <= cutoffMs) {
+          completed += 1;
+        }
+      }
+    }
+
+    const value =
+      total > 0 ? Math.min(100, Math.max(0, Math.round((completed / total) * 100))) : 0;
+
+    const dateRange = isCurrentWeek
+      ? `${formatShortDateEs(weekStart)} – Hoy`
+      : `${formatShortDateEs(weekStart)} – ${formatShortDateEs(weekEnd)}`;
+
+    series.push({
+      idx: i,
+      label: `S${i + 1}`,
+      dateRange,
+      value,
+      completed,
+      total,
+      isCurrentWeek,
+    });
+  }
+
+  return series;
+}
+
+function buildAreaComplianceRow(
+  id: string,
+  name: string,
+  deptTasks: Task[],
+  deptObjectives: Objective[]
+): ExecutiveAreaComplianceRow {
+  const doneTasks = deptTasks.filter((t) => t.status === 'completado').length;
+  const totalTasks = deptTasks.length;
+  const pendingVal = deptTasks.filter((t) => t.status === 'en_validacion').length;
+  const overdue = deptTasks.filter((t) => isTaskOverdue(t)).length;
+  const objectivesCount = deptObjectives.length;
+
+  const compliancePct =
+    totalTasks > 0
+      ? Math.round((doneTasks / totalTasks) * 100)
+      : objectivesCount > 0
+        ? Math.round(
+            deptObjectives.reduce((acc, o) => acc + computeObjectiveProgress(o), 0) /
+              objectivesCount
+          )
+        : 0;
+
+  return {
+    id,
+    name,
+    doneTasks,
+    totalTasks,
+    pendingVal,
+    overdue,
+    objectivesCount,
+    compliancePct: Math.min(100, Math.max(0, compliancePct)),
+  };
+}
+
+/**
+ * Calcula el cumplimiento real por departamento para la vista comparativa "Por Área".
+ */
+export function computeExecutiveAreaBars(params: {
+  departments: Department[];
+  tasks: Task[];
+  objectives: Objective[];
+  canViewAllKpis: boolean;
+  userDepartmentId: string | null;
+}): ExecutiveAreaComplianceRow[] {
+  const { departments, tasks, objectives, canViewAllKpis, userDepartmentId } = params;
+  const visibleDepts =
+    !canViewAllKpis && userDepartmentId
+      ? departments.filter((d) => d.id === userDepartmentId)
+      : departments;
+
+  const rows: ExecutiveAreaComplianceRow[] = visibleDepts.map((dept) =>
+    buildAreaComplianceRow(
+      dept.id,
+      dept.name,
+      tasks.filter((t) => t.department_id === dept.id),
+      objectives.filter((o) => o.department_id === dept.id)
+    )
+  );
+
+  if (canViewAllKpis) {
+    const unassignedTasks = tasks.filter((t) => !t.department_id);
+    if (unassignedTasks.length > 0) {
+      const unassignedObjectives = objectives.filter((o) => !o.department_id);
+      rows.push(
+        buildAreaComplianceRow('__general__', 'General', unassignedTasks, unassignedObjectives)
+      );
+    }
+  }
+
+  return rows.sort(
+    (a, b) =>
+      b.compliancePct - a.compliancePct ||
+      b.totalTasks - a.totalTasks ||
+      a.name.localeCompare(b.name)
+  );
 }

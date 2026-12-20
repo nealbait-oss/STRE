@@ -4,13 +4,21 @@ import {
   MetricUnit,
   Objective,
   ObjectiveStatus,
+  RolePermissions,
   Task,
   TaskComment,
   UserProfile,
 } from '../types/stre';
 
-export function canUserCreateObjective(user: UserProfile | null): boolean {
+export function canUserCreateObjective(
+  user: UserProfile | null,
+  perms?: RolePermissions
+): boolean {
   if (!user) return false;
+  if (perms) {
+    if (!perms.manage_objectives) return false;
+    return perms.view_all_kpis || perms.manage_company || Boolean(user.department_id);
+  }
   if (user.role === 'gerente') return true;
   if (user.role === 'jefe') return Boolean(user.department_id);
   return false;
@@ -18,9 +26,15 @@ export function canUserCreateObjective(user: UserProfile | null): boolean {
 
 export function canUserEditObjective(
   user: UserProfile | null,
-  objective: Pick<Objective, 'department_id'>
+  objective: Pick<Objective, 'department_id'>,
+  perms?: RolePermissions
 ): boolean {
   if (!user) return false;
+  if (perms) {
+    if (!perms.manage_objectives) return false;
+    if (perms.view_all_kpis || perms.manage_company) return true;
+    return Boolean(user.department_id && objective.department_id === user.department_id);
+  }
   if (user.role === 'gerente') return true;
   if (user.role === 'jefe') {
     return Boolean(user.department_id && objective.department_id === user.department_id);
@@ -33,7 +47,7 @@ export function computeObjectiveProgress(
 ): number {
   const target = Number(objective.target_value);
   const current = Number(objective.current_value);
-  if (!target || target <= 0) return 0;
+  if (!Number.isFinite(target) || !Number.isFinite(current) || target <= 0) return 0;
   return Math.max(0, Math.min(100, Number(((current / target) * 100).toFixed(1))));
 }
 
@@ -114,14 +128,17 @@ export const objectivesService = {
       target_value: number;
       current_value: number;
       deadline: string;
-    }
+    },
+    perms?: RolePermissions
   ): Promise<Objective> {
-    if (!canUserCreateObjective(actor)) {
+    if (!canUserCreateObjective(actor, perms)) {
       throw new Error('No tienes permiso para crear metas.');
     }
 
-    const effectiveDeptId =
-      actor.role === 'jefe' ? actor.department_id : payload.department_id;
+    const isGlobalScope = perms
+      ? perms.view_all_kpis || perms.manage_company
+      : actor.role === 'gerente';
+    const effectiveDeptId = isGlobalScope ? payload.department_id : actor.department_id;
 
     const supabase = getSupabaseClient();
     const pct = computeObjectiveProgress({
@@ -180,9 +197,10 @@ export const objectivesService = {
         | 'deadline'
         | 'status'
       >
-    >
+    >,
+    perms?: RolePermissions
   ): Promise<Objective> {
-    if (!canUserEditObjective(actor, objective)) {
+    if (!canUserEditObjective(actor, objective, perms)) {
       throw new Error('No tienes permiso para editar esta meta.');
     }
 
@@ -196,14 +214,17 @@ export const objectivesService = {
         nextDeadline
       );
 
+    const isGlobalScope = perms
+      ? perms.view_all_kpis || perms.manage_company
+      : actor.role === 'gerente';
+
     const safePatch = {
       ...patch,
-      department_id:
-        actor.role === 'jefe'
-          ? actor.department_id
-          : patch.department_id !== undefined
-            ? patch.department_id
-            : objective.department_id,
+      department_id: !isGlobalScope
+        ? actor.department_id
+        : patch.department_id !== undefined
+          ? patch.department_id
+          : objective.department_id,
       status: computedStatus,
     };
 
@@ -236,10 +257,12 @@ export const objectivesService = {
     companyId: string,
     actor: UserProfile,
     objectiveId: string,
-    title: string
+    title: string,
+    perms?: RolePermissions
   ): Promise<void> {
-    if (actor.role !== 'gerente') {
-      throw new Error('Solo la Gerencia puede eliminar metas.');
+    const allowed = perms ? perms.manage_objectives : actor.role === 'gerente';
+    if (!allowed) {
+      throw new Error('No tienes permiso para eliminar metas.');
     }
     const supabase = getSupabaseClient();
     const { error } = await supabase

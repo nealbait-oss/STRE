@@ -1,41 +1,48 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Bell,
   Check,
+  CheckSquare,
+  ChevronDown,
   Copy,
-  Edit2,
-  GitBranch,
+  Home,
+  LogIn,
   LogOut,
+  Menu,
+  MessageSquare,
   Minus,
-  PanelLeft,
+  Moon,
   RefreshCw,
   Settings,
   Square,
+  Sun,
+  Target,
+  User,
+  Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { StreLogo } from '../common/StreLogo';
 import { RoleBadge } from '../ui/StatusIndicator';
 import { useStreStore } from '../../store/useStreStore';
+import { useAuthRole } from '../../hooks/useAuthRole';
+import { getMemberDisplayTitle } from '../../services/rolesService';
 import { isTaskAtRisk, isTaskOverdue } from '../../services/tasksService';
 import { getDirectSupervisor } from '../../services/teamService';
+import { getOpenShiftToday } from '../../services/attendanceService';
+import { computeSlaAlerts } from '../../services/slaService';
 import { StreView } from '../../types/stre';
 
 interface ShellHeaderProps {
   onOpenSettings: () => void;
 }
 
-const MODULES: { id: StreView; label: string }[] = [
-  { id: 'inicio', label: 'Inicio' },
-  { id: 'metas', label: 'Metas' },
-  { id: 'tareas', label: 'Tareas' },
-  { id: 'equipo', label: 'Equipo' },
-  { id: 'canales', label: 'Canales' },
-];
-
 export const ShellHeader: React.FC<ShellHeaderProps> = ({ onOpenSettings }) => {
   const activeView = useStreStore((s) => s.activeView);
   const setActiveView = useStreStore((s) => s.setActiveView);
-  const toggleSidebar = useStreStore((s) => s.toggleSidebar);
+  const controlSection = useStreStore((s) => s.controlSection);
+  const setControlSection = useStreStore((s) => s.setControlSection);
   const company = useStreStore((s) => s.company);
   const currentProfile = useStreStore((s) => s.currentProfile);
   const profiles = useStreStore((s) => s.profiles);
@@ -43,30 +50,57 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({ onOpenSettings }) => {
   const tasks = useStreStore((s) => s.tasks);
   const objectives = useStreStore((s) => s.objectives);
   const taskComments = useStreStore((s) => s.taskComments);
-  const unreadByChannel = useStreStore((s) => s.unreadByChannel);
   const realtimeConnected = useStreStore((s) => s.realtimeConnected);
   const loadingData = useStreStore((s) => s.loadingData);
-  const refreshWorkspaceData = useStreStore((s) => s.refreshWorkspaceData);
   const setDirectionQuickFilter = useStreStore((s) => s.setDirectionQuickFilter);
-  const updateMissionVision = useStreStore((s) => s.updateMissionVision);
+  const themeMode = useStreStore((s) => s.themeMode);
+  const setThemeMode = useStreStore((s) => s.setThemeMode);
+  const isOnline = useStreStore((s) => s.isOnline);
+  const pendingOfflineCount = useStreStore((s) => s.pendingOfflineCount);
+  const syncingOffline = useStreStore((s) => s.syncingOffline);
+  const syncOfflineQueue = useStreStore((s) => s.syncOfflineQueue);
+  const attendanceLogs = useStreStore((s) => s.attendanceLogs);
+  const checkInShift = useStreStore((s) => s.checkInShift);
+  const checkOutShift = useStreStore((s) => s.checkOutShift);
+  const navigateToTask = useStreStore((s) => s.navigateToTask);
+  const setOrgSection = useStreStore((s) => s.setOrgSection);
   const signOut = useStreStore((s) => s.signOut);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
-
-  // Constant Vision header inline editor (gerente only)
-  const [editingVision, setEditingVision] = useState(false);
-  const [visionDraft, setVisionDraft] = useState('');
-  const [savingVision, setSavingVision] = useState(false);
+  const [shiftBusy, setShiftBusy] = useState(false);
+  const [confirmingCheckOut, setConfirmingCheckOut] = useState(false);
 
   const popoverRef = useRef<HTMLDivElement>(null);
   const desktopBridge =
     typeof window !== 'undefined' ? window.electronAPI ?? window.streDesktop : undefined;
   const isTauri = Boolean(typeof window !== 'undefined' && window.__TAURI__);
   const isDesktopApp = Boolean(desktopBridge?.isElectron || isTauri);
-  const isGerente = currentProfile?.role === 'gerente';
+  const {
+    companyRoles,
+    permissions,
+    roleName,
+    isCompanyOwner,
+    canManageCompany,
+    canManageRoles,
+    canManageTeam,
+    canManageObjectives,
+    canAssignTasks,
+    canApproveTasks,
+    canViewAllKpis,
+    canViewActivity,
+  } = useAuthRole();
+  const canInviteMembers =
+    canManageTeam || canManageRoles || canManageCompany || isCompanyOwner;
+  const isOperario =
+    !canViewAllKpis &&
+    !canManageTeam &&
+    !canManageObjectives &&
+    !canAssignTasks &&
+    !canApproveTasks;
 
   useEffect(() => {
     if (desktopBridge) {
@@ -84,7 +118,8 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({ onOpenSettings }) => {
     const onDown = (e: MouseEvent) => {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
-        setProfileOpen(false);
+        setStatusMenuOpen(false);
+        setConfirmingCheckOut(false);
       }
     };
     document.addEventListener('mousedown', onDown);
@@ -92,26 +127,252 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({ onOpenSettings }) => {
   }, []);
 
   const userDept = departments.find((d) => d.id === currentProfile?.department_id);
-  const initials = (currentProfile?.full_name ?? 'US')
-    .split(' ')
-    .slice(0, 2)
-    .map((p) => p[0])
-    .join('')
-    .toUpperCase();
+  const firstName = (currentProfile?.full_name ?? 'Usuario').split(' ')[0];
+  const roleDisplayTitle = isOperario
+    ? firstName
+    : currentProfile?.role === 'gerente'
+      ? roleName || 'Gerencia General'
+      : currentProfile
+        ? getMemberDisplayTitle(currentProfile, companyRoles)
+        : firstName;
+
+  const openShift = currentProfile
+    ? getOpenShiftToday(attendanceLogs, currentProfile.id)
+    : null;
+  const isInicioDashboard =
+    activeView === 'inicio' && (controlSection === 'dashboard' || !canViewActivity);
+  const shiftStartedTime = openShift
+    ? new Date(openShift.check_in_at).toLocaleTimeString('es-PE', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
+
+  useEffect(() => {
+    if (!openShift || !isInicioDashboard) {
+      setConfirmingCheckOut(false);
+    }
+  }, [openShift, isInicioDashboard]);
+
+  useEffect(() => {
+    if (!confirmingCheckOut) return;
+    const timer = window.setTimeout(() => setConfirmingCheckOut(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [confirmingCheckOut]);
+
+  const handleStartShift = async () => {
+    if (shiftBusy) return;
+    setShiftBusy(true);
+    try {
+      await checkInShift();
+    } finally {
+      setShiftBusy(false);
+    }
+  };
+
+  const handleConfirmEndShift = async () => {
+    if (shiftBusy) return;
+    setShiftBusy(true);
+    try {
+      await checkOutShift();
+      setConfirmingCheckOut(false);
+    } finally {
+      setShiftBusy(false);
+    }
+  };
+
+  const renderShiftControl = (compactMobile = false) => {
+    if (!currentProfile) return null;
+
+    if (!openShift) {
+      return (
+        <button
+          type="button"
+          disabled={shiftBusy}
+          onClick={() => void handleStartShift()}
+          className="inline-flex min-h-[44px] md:min-h-0 md:h-9 items-center gap-2 rounded-full bg-emerald-600 px-4 md:px-3.5 text-[13px] md:text-[12.5px] font-semibold text-white shadow-[0_1px_2px_rgba(16,185,129,0.25)] hover:bg-emerald-700 disabled:opacity-60 transition-colors whitespace-nowrap"
+          title={`Iniciar jornada laboral (horario asignado: ${currentProfile.shift_start} - ${currentProfile.shift_end})`}
+        >
+          <LogIn className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+          <span>Iniciar turno</span>
+          {!compactMobile && (
+            <span className="hidden lg:inline font-mono text-[11px] font-medium text-emerald-100/90 tabular-nums">
+              {currentProfile.shift_start} - {currentProfile.shift_end}
+            </span>
+          )}
+        </button>
+      );
+    }
+
+    if (confirmingCheckOut) {
+      return (
+        <div
+          className={`inline-flex min-h-[44px] md:min-h-0 md:h-9 items-center gap-1.5 rounded-full border pl-3 pr-1.5 text-[12px] transition-colors ${
+            themeMode === 'dark'
+              ? 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+              : 'border-rose-200 bg-rose-50/90 text-rose-700'
+          }`}
+        >
+          <span className="font-medium whitespace-nowrap">¿Finalizar?</span>
+          <button
+            type="button"
+            disabled={shiftBusy}
+            onClick={() => void handleConfirmEndShift()}
+            className="inline-flex h-8 md:h-6 items-center rounded-full bg-rose-600 px-3 md:px-2.5 text-[12px] md:text-[11.5px] font-semibold text-white hover:bg-rose-700 disabled:opacity-60 transition-colors whitespace-nowrap"
+          >
+            Confirmar
+          </button>
+          <button
+            type="button"
+            disabled={shiftBusy}
+            onClick={() => setConfirmingCheckOut(false)}
+            className={`flex h-8 w-8 md:h-6 md:w-6 items-center justify-center rounded-full transition-colors ${
+              themeMode === 'dark'
+                ? 'text-rose-300 hover:bg-rose-500/20'
+                : 'text-rose-500 hover:bg-rose-100'
+            }`}
+            title="Cancelar"
+            aria-label="Cancelar cierre de turno"
+          >
+            <X className="h-3.5 w-3.5 md:h-3 md:w-3" strokeWidth={2} />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="inline-flex items-center gap-2">
+        {!compactMobile && (
+          <span
+            className={`hidden lg:inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium ${
+              themeMode === 'dark'
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-emerald-200 bg-emerald-50/80 text-emerald-800'
+            }`}
+          >
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
+            <span className="whitespace-nowrap">En turno desde {shiftStartedTime}</span>
+          </span>
+        )}
+        <button
+          type="button"
+          disabled={shiftBusy}
+          onClick={() => setConfirmingCheckOut(true)}
+          className={`inline-flex min-h-[44px] md:min-h-0 md:h-9 items-center gap-1.5 rounded-full border px-4 md:px-3.5 text-[13px] md:text-[12.5px] font-semibold disabled:opacity-60 transition-colors whitespace-nowrap ${
+            themeMode === 'dark'
+              ? 'border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20'
+              : 'border-rose-200 bg-[#FFFFFF] text-rose-600 hover:bg-rose-50'
+          }`}
+          title={`En turno desde las ${shiftStartedTime}. Clic para finalizar`}
+        >
+          <LogOut className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+          <span>Finalizar turno</span>
+        </button>
+      </div>
+    );
+  };
 
   const alerts = useMemo(() => {
     const pendingVal = tasks.filter((t) => t.status === 'en_validacion');
     const atRiskTasks = tasks.filter((t) => isTaskAtRisk(t, taskComments));
     const atRiskObj = objectives.filter((o) => o.status === 'at_risk');
-    const recentBlockers = taskComments.filter((c) => c.type === 'bloqueo').slice(-5);
+    const slaAlerts = computeSlaAlerts({
+      currentProfile,
+      profiles,
+      tasks,
+      attendanceLogs,
+      permissions,
+      companyRoles,
+      company,
+    });
     return {
       pendingVal,
       atRiskTasks,
       atRiskObj,
-      recentBlockers,
-      total: pendingVal.length + atRiskTasks.length + atRiskObj.length,
+      slaAlerts,
+      total: pendingVal.length + atRiskTasks.length + atRiskObj.length + slaAlerts.length,
     };
-  }, [tasks, objectives, taskComments]);
+  }, [
+    tasks,
+    objectives,
+    taskComments,
+    currentProfile,
+    profiles,
+    attendanceLogs,
+    permissions,
+    companyRoles,
+    company,
+  ]);
+
+  const headerCopy = useMemo<{
+    title: string;
+    subtitle: string;
+    companyLine?: string | null;
+    missionTitle?: string;
+  }>(() => {
+    if (activeView === 'inicio') {
+      if (controlSection !== 'dashboard' && canViewActivity) {
+        return {
+          title: 'Actividad',
+          subtitle: 'Historial de movimientos operativos.',
+        };
+      }
+      const companyLine = company?.name
+        ? `${company.name}${company.sector ? ` · ${company.sector}` : ''}`
+        : null;
+      const missionText = company?.mission?.trim() || '';
+      if (isOperario) {
+        return {
+          title: `Hola, ${firstName}`,
+          companyLine,
+          subtitle: missionText || 'Tus tareas del día.',
+          missionTitle: missionText || undefined,
+        };
+      }
+      return {
+        title: `Bienvenido, ${roleDisplayTitle}`,
+        companyLine,
+        subtitle: missionText || 'Resumen general.',
+        missionTitle: missionText || undefined,
+      };
+    }
+    if (activeView === 'metas') {
+      return {
+        title: 'Metas',
+        subtitle: 'Objetivos estratégicos y avance.',
+      };
+    }
+    if (activeView === 'tareas') {
+      return isOperario
+        ? { title: 'Mis Tareas', subtitle: 'Tareas asignadas.' }
+        : { title: 'Tareas', subtitle: 'Seguimiento operativo.' };
+    }
+    if (activeView === 'equipo') {
+      return isOperario
+        ? { title: 'Mi Equipo', subtitle: 'Compañeros y asistencia.' }
+        : { title: 'Equipo', subtitle: 'Miembros, áreas y asistencia.' };
+    }
+    if (activeView === 'perfil') {
+      return {
+        title: 'Mi Perfil',
+        subtitle: 'Datos personales y cuenta.',
+      };
+    }
+    return {
+      title: 'Canales',
+      subtitle: 'Comunicación del equipo.',
+    };
+  }, [
+    activeView,
+    controlSection,
+    canViewActivity,
+    isOperario,
+    firstName,
+    roleDisplayTitle,
+    company?.name,
+    company?.sector,
+    company?.mission,
+  ]);
 
   const handleCopyCompanyId = async () => {
     if (!company?.id) return;
@@ -120,25 +381,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({ onOpenSettings }) => {
       setCopiedId(true);
       window.setTimeout(() => setCopiedId(false), 1800);
     } catch {
-      // ignore clipboard restriction
-    }
-  };
-
-  const handleStartEditVision = () => {
-    if (!isGerente || !company) return;
-    setVisionDraft(company.vision);
-    setEditingVision(true);
-  };
-
-  const handleSaveVision = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!company || !isGerente) return;
-    setSavingVision(true);
-    try {
-      await updateMissionVision(company.mission, visionDraft.trim());
-      setEditingVision(false);
-    } finally {
-      setSavingVision(false);
+      // ignore
     }
   };
 
@@ -185,430 +428,652 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({ onOpenSettings }) => {
     }
   };
 
+  const statusLabel = !isOnline
+    ? pendingOfflineCount > 0
+      ? `Offline (${pendingOfflineCount})`
+      : 'Sin conexión'
+    : pendingOfflineCount > 0
+      ? `Pendientes (${pendingOfflineCount})`
+      : realtimeConnected
+        ? 'En línea'
+        : 'Sincronizando';
+
+  const statusDotColor = !isOnline
+    ? '#EF4444'
+    : pendingOfflineCount > 0 || !realtimeConnected
+      ? '#F59E0B'
+      : '#10B981';
+
   return (
-    <div className="relative z-30 shrink-0 select-none">
-      {/* Primary Top Shell Bar */}
-      <header
-        data-tauri-drag-region
-        className={`app-drag-region flex h-11 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#0F1217] pl-3 ${
-          isDesktopApp ? 'pr-0' : 'pr-3'
-        }`}
-      >
-        {/* Left: Sidebar Toggle + Brand + Company Context + Organic Modules */}
+    <div ref={popoverRef} className="relative z-30 shrink-0 select-none">
+      {/* Desktop Native Window Title Bar (ONLY in Electron .exe / Tauri) */}
+      {isDesktopApp && (
         <div
           data-tauri-drag-region
-          className="flex h-full min-w-0 flex-1 items-center gap-2.5 overflow-hidden"
+          className="app-drag-region flex h-8 items-center justify-between bg-[#0F172A] pl-4 pr-0 text-[#94A3B8]"
         >
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            className="app-no-drag hidden md:flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#FFFFFF] transition-colors"
-            title="Alternar panel lateral"
-            aria-label="Alternar panel lateral"
-          >
-            <PanelLeft className="h-4 w-4" strokeWidth={1.5} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveView('inicio')}
-            className="app-no-drag flex shrink-0 items-center px-1 hover:opacity-90"
-            title="STRE — Strategic Task & Resource Engine"
-          >
-            <StreLogo size={19} showWordmark />
-          </button>
-
-          {company && (
-            <div
-              data-tauri-drag-region
-              className="hidden sm:flex items-center gap-2 border-l border-white/[0.08] pl-2.5 text-[11.5px] shrink-0"
+          <span className="text-[11px] font-medium tracking-wide text-[#94A3B8]">
+            {company ? `${company.name} — STRE` : 'STRE'}
+          </span>
+          <div className="app-no-drag flex h-full items-center">
+            <button
+              type="button"
+              onClick={handleMinimize}
+              className="app-no-drag flex h-full w-10 items-center justify-center text-[#94A3B8] hover:bg-white/10 hover:text-white transition-colors"
+              title="Minimizar"
+              aria-label="Minimizar ventana"
             >
-              <span className="truncate max-w-[150px] font-medium text-[#D1D5DB]">
-                {company.name}
-              </span>
-            </div>
-          )}
-
-          <div className="hidden md:block h-3.5 w-px shrink-0 bg-white/[0.08]" />
-
-          {/* Horizontal Primary Navigation (Desktop >= 768px) */}
-          <nav
-            className="app-no-drag no-scrollbar hidden md:flex h-full min-w-0 items-center gap-0.5 overflow-x-auto"
-            aria-label="Navegación principal"
-          >
-            {MODULES.map((mod) => {
-              const isActive = activeView === mod.id;
-              const totalUnread = Object.values(unreadByChannel).reduce((a, b) => a + b, 0);
-              const badge =
-                mod.id === 'tareas' && alerts.pendingVal.length > 0
-                  ? alerts.pendingVal.length
-                  : mod.id === 'metas' && alerts.atRiskObj.length > 0
-                    ? alerts.atRiskObj.length
-                    : mod.id === 'canales' && totalUnread > 0
-                      ? totalUnread
-                      : null;
-
-              return (
-                <button
-                  key={mod.id}
-                  type="button"
-                  onClick={() => setActiveView(mod.id)}
-                  className={`app-no-drag relative flex h-full shrink-0 items-center gap-1.5 px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'text-[#FFFFFF]'
-                      : 'text-[#9CA3AF] hover:bg-white/[0.04] hover:text-[#F5F5F5]'
-                  }`}
-                >
-                  <span>{mod.label}</span>
-                  {badge !== null && (
-                    <span className="font-mono text-[10px] text-[#C4934A] bg-white/[0.05] px-1.5 py-0.2 rounded-[3px]">
-                      {badge}
-                    </span>
-                  )}
-                  {isActive && (
-                    <span className="absolute bottom-0 left-2 right-2 h-[1.5px] bg-[#FFFFFF]" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+              <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleMaximize}
+              className="app-no-drag flex h-full w-10 items-center justify-center text-[#94A3B8] hover:bg-white/10 hover:text-white transition-colors"
+              title={isMaximized ? 'Restaurar' : 'Maximizar'}
+              aria-label={isMaximized ? 'Restaurar ventana' : 'Maximizar ventana'}
+            >
+              {isMaximized ? (
+                <Copy className="h-3 w-3" strokeWidth={1.75} />
+              ) : (
+                <Square className="h-3 w-3" strokeWidth={1.75} />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="app-no-drag flex h-full w-10 items-center justify-center text-[#94A3B8] hover:bg-red-500/80 hover:text-white transition-colors"
+              title="Cerrar"
+              aria-label="Cerrar aplicación"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
+      )}
 
-        {/* Right: Realtime Sync + Role Badge + Alerts + Settings + Profile + Desktop Window Controls */}
-        <div ref={popoverRef} className="app-no-drag flex h-full shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void refreshWorkspaceData()}
-            className="app-no-drag hidden lg:inline-flex h-7 items-center gap-1.5 rounded-[4px] px-2 font-mono text-[10px] text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#F5F5F5] transition-colors"
-            title="Sincronizar con PostgreSQL"
-          >
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: realtimeConnected ? '#5E9E76' : '#C4934A' }}
-            />
-            <span>{realtimeConnected ? 'LIVE' : 'SYNC'}</span>
-            <RefreshCw className={`h-3 w-3 ${loadingData ? 'animate-spin' : ''}`} strokeWidth={1.5} />
-          </button>
-
-          {currentProfile && (
-            <div className="hidden md:flex items-center">
-              <RoleBadge role={currentProfile.role} />
-            </div>
-          )}
-
-          {/* Mobile Quick Access to Equipo / Jerarquía (< 768px) */}
-          <button
-            type="button"
-            onClick={() => setActiveView('equipo')}
-            className={`app-no-drag md:hidden flex h-7 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors ${
-              activeView === 'equipo'
-                ? 'bg-white/[0.12] text-[#FFFFFF]'
-                : 'text-[#9CA3AF] hover:bg-white/[0.06]'
-            }`}
-            title="Equipo y Jerarquía"
-            aria-label="Equipo y Jerarquía"
-          >
-            <GitBranch className="h-3.5 w-3.5" strokeWidth={1.6} />
-          </button>
-
-          {/* Notifications Popover */}
-          <div className="relative">
+      {/* Main Workspace Header */}
+      <header className="bg-[#F8FAFC] px-4 pt-3 pb-2 md:px-8 md:pt-6 md:pb-3">
+        {/* Mobile Minimalist Header (< 768px): Bell | Centered Logo | Menu */}
+        <div className="grid grid-cols-3 items-center md:hidden">
+          <div className="flex items-center justify-start">
             <button
               type="button"
               onClick={() => {
                 setNotifOpen((v) => !v);
-                setProfileOpen(false);
+                setStatusMenuOpen(false);
               }}
-              className="app-no-drag relative flex h-7 w-7 items-center justify-center rounded-[4px] text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#FFFFFF] transition-colors"
-              title="Alertas y validaciones"
-              aria-label="Alertas y validaciones"
+              className="relative flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#475569] hover:bg-white transition-colors"
+              aria-label="Alertas"
             >
-              <Bell className="h-3.5 w-3.5" strokeWidth={1.6} />
+              <Bell className="h-5 w-5" strokeWidth={1.75} />
               {alerts.total > 0 && (
-                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#C4934A]" />
+                <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-[#EF4444]" />
               )}
             </button>
-
-            {notifOpen && (
-              <div className="absolute right-0 top-9 z-50 w-80 rounded-[6px] border border-white/[0.09] bg-[#12151B] shadow-2xl">
-                <div className="flex items-center justify-between border-b border-white/[0.07] px-3.5 py-2.5">
-                  <span className="text-[12px] font-semibold text-[#F5F5F5]">
-                    Alertas y validaciones
-                  </span>
-                  <span className="font-mono text-[10.5px] text-[#9CA3AF]">
-                    {alerts.total} activas
-                  </span>
-                </div>
-
-                <div className="max-h-72 divide-y divide-white/[0.06] overflow-y-auto">
-                  {alerts.pendingVal.map((t) => {
-                    const directSup = getDirectSupervisor(profiles, t.assigned_to);
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveView('tareas');
-                          setDirectionQuickFilter('en_validacion');
-                          setNotifOpen(false);
-                        }}
-                        className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-white/[0.04]"
-                      >
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#C4934A]" />
-                        <div className="min-w-0">
-                          <p className="truncate text-[12px] font-medium text-[#F5F5F5]">{t.title}</p>
-                          <p className="text-[11px] text-[#9CA3AF]">
-                            En validación ·{' '}
-                            {directSup ? `Valida: ${directSup.full_name}` : 'Jefatura / Gerencia'}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-
-                  {alerts.atRiskTasks.map((t) => (
-                    <button
-                      key={`risk-${t.id}`}
-                      type="button"
-                      onClick={() => {
-                        setActiveView('tareas');
-                        setDirectionQuickFilter(isTaskOverdue(t) ? 'vencidas' : 'all');
-                        setNotifOpen(false);
-                      }}
-                      className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-white/[0.04]"
-                    >
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#C75B5B]" />
-                      <div className="min-w-0">
-                        <p className="truncate text-[12px] font-medium text-[#F5F5F5]">{t.title}</p>
-                        <p className="text-[11px] text-[#9CA3AF]">
-                          Tarea en riesgo · Límite {t.due_date}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
-
-                  {alerts.atRiskObj.map((o) => (
-                    <button
-                      key={`obj-${o.id}`}
-                      type="button"
-                      onClick={() => {
-                        setActiveView('metas');
-                        setNotifOpen(false);
-                      }}
-                      className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-white/[0.04]"
-                    >
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#C4934A]" />
-                      <div className="min-w-0">
-                        <p className="truncate text-[12px] font-medium text-[#F5F5F5]">{o.title}</p>
-                        <p className="text-[11px] text-[#9CA3AF]">
-                          Meta en riesgo · Límite {o.deadline}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
-
-                  {alerts.total === 0 && (
-                    <div className="px-4 py-6 text-center text-[12px] text-[#6B7280]">
-                      Sin alertas pendientes.
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
 
-          {/* Settings */}
           <button
             type="button"
-            onClick={onOpenSettings}
-            className="app-no-drag flex h-7 w-7 items-center justify-center rounded-[4px] text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#FFFFFF] transition-colors"
-            title="Configuración de IA y conexión"
-            aria-label="Configuración"
+            onClick={() => {
+              setControlSection('dashboard');
+              setActiveView('inicio');
+            }}
+            className="flex min-h-[44px] items-center justify-center justify-self-center"
           >
-            <Settings className="h-3.5 w-3.5" strokeWidth={1.6} />
+            <StreLogo size={22} showWordmark variant={themeMode === 'dark' ? 'dark' : 'light'} />
           </button>
 
-          {/* Authenticated User Profile Popover */}
-          <div className="relative">
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#0F172A] hover:bg-white transition-colors"
+              aria-label="Abrir menú"
+            >
+              <Menu className="h-5 w-5" strokeWidth={1.8} />
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Direct Shift Bar on Inicio (< 768px) */}
+        {isInicioDashboard && currentProfile && (
+          <div className="mt-2 flex items-center justify-between gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-2 md:hidden">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#475569]">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: statusDotColor }}
+                />
+                <span className="truncate">{statusLabel}</span>
+                {openShift && (
+                  <span className="text-[#94A3B8]">·</span>
+                )}
+                {openShift && (
+                  <span className="truncate font-semibold text-[#15803D]">
+                    En turno {shiftStartedTime}
+                  </span>
+                )}
+              </div>
+              {!openShift && (
+                <p className="truncate font-mono text-[11px] text-[#64748B]">
+                  Turno {currentProfile.shift_start} – {currentProfile.shift_end}
+                </p>
+              )}
+            </div>
+            <div className="shrink-0">{renderShiftControl(true)}</div>
+          </div>
+        )}
+
+        {/* Desktop Minimalist Header (>= 768px): Title | Direct Shift Control + Bell + "• En línea" Pill */}
+        <div className="hidden md:flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-[#0F172A] leading-tight">
+              {headerCopy.title}
+            </h1>
+            {headerCopy.companyLine && (
+              <p className="mt-1 truncate text-[13px] font-semibold text-[#334155]">
+                {headerCopy.companyLine}
+              </p>
+            )}
+            <p
+              className={`${
+                headerCopy.companyLine
+                  ? 'mt-0.5 line-clamp-2 max-w-2xl text-[12.5px]'
+                  : 'mt-1 truncate text-[13.5px]'
+              } text-[#64748B]`}
+              title={headerCopy.missionTitle}
+            >
+              {headerCopy.subtitle}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
+            {isInicioDashboard && currentProfile && renderShiftControl(false)}
+
+            {/* Discreet Alerts Trigger */}
             <button
               type="button"
               onClick={() => {
-                setProfileOpen((v) => !v);
-                setNotifOpen(false);
+                setNotifOpen((v) => !v);
+                setStatusMenuOpen(false);
               }}
-              className="app-no-drag flex h-7 items-center gap-1.5 rounded-[4px] border border-white/[0.09] bg-[#12151B] px-2 text-[11px] font-medium text-[#F5F5F5] hover:border-white/[0.2] hover:bg-white/[0.06] transition-colors"
-              title={
-                currentProfile ? `${currentProfile.full_name} · ${currentProfile.job_title}` : 'Perfil'
-              }
+              className="relative flex h-9 w-9 items-center justify-center rounded-full text-[#64748B] hover:bg-[#FFFFFF] hover:text-[#0F172A] transition-colors"
+              title="Alertas y validaciones"
+              aria-label="Alertas y validaciones"
             >
-              <span className="font-mono text-[10.5px] font-semibold">{initials}</span>
+              <Bell className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              {alerts.total > 0 && (
+                <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#EF4444]" />
+              )}
             </button>
 
-            {profileOpen && currentProfile && (
-              <div className="absolute right-0 top-9 z-50 w-72 rounded-[6px] border border-white/[0.09] bg-[#12151B] p-3.5 space-y-3 shadow-2xl">
-                <div>
-                  <p className="text-[13px] font-semibold text-[#FFFFFF]">
-                    {currentProfile.full_name}
-                  </p>
-                  <p className="text-[11.5px] text-[#9CA3AF]">{currentProfile.job_title}</p>
-                  {userDept && <p className="mt-0.5 text-[11px] text-[#6B7280]">{userDept.name}</p>}
-                  <div className="mt-2">
-                    <RoleBadge role={currentProfile.role} />
-                  </div>
-                </div>
+            {/* Discreet "• En línea" Pill + Unified Account/Quick Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusMenuOpen((v) => !v);
+                  setNotifOpen(false);
+                }}
+                className="inline-flex h-9 items-center gap-2 rounded-full border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 text-[12.5px] font-medium text-[#0F172A] hover:border-[#CBD5E1] transition-colors"
+                title="Estado de conexión y cuenta"
+              >
+                {!isOnline ? (
+                  <WifiOff className="h-3.5 w-3.5 text-[#EF4444]" strokeWidth={2} />
+                ) : (
+                  <span
+                    className="h-2.5 w-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: statusDotColor }}
+                  />
+                )}
+                <span>{statusLabel}</span>
+                {(loadingData || syncingOffline) ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#64748B]" strokeWidth={1.8} />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-[#64748B]" strokeWidth={1.8} />
+                )}
+              </button>
 
-                {company && (
-                  <div className="border-t border-white/[0.07] pt-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10.5px] text-[#6B7280]">
-                      <span>ID DE EMPRESA</span>
+              {statusMenuOpen && currentProfile && (
+                <div className="absolute right-0 top-11 z-50 w-72 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-4 space-y-3 shadow-xl">
+                  <div className="flex items-start gap-3">
+                    {currentProfile.avatar_url ? (
+                      <img
+                        src={currentProfile.avatar_url}
+                        alt={currentProfile.full_name}
+                        className="h-10 w-10 shrink-0 rounded-full object-cover border border-[#E2E8F0]"
+                      />
+                    ) : (
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F1F5F9] text-[#64748B]">
+                        <User className="h-5 w-5" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14px] font-bold text-[#0F172A]">
+                        {currentProfile.full_name}
+                      </p>
+                      <p className="truncate text-[12px] text-[#64748B]">{getMemberDisplayTitle(currentProfile, companyRoles)}</p>
+                      {userDept && (
+                        <p className="mt-0.5 truncate text-[11.5px] text-[#64748B]">{userDept.name}</p>
+                      )}
+                      <div className="mt-2">
+                        <RoleBadge role={currentProfile.role} roleId={currentProfile.role_id} />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Compact Account Menu Actions */}
+                  <div className="border-t border-[#F1F5F9] pt-2.5 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusMenuOpen(false);
+                        setActiveView('perfil');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[12.5px] font-medium text-[#0F172A] hover:bg-[#F8FAFC] transition-colors"
+                    >
+                      <User className="h-4 w-4 text-[#2563EB]" />
+                      <span>Mi Perfil</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[12.5px] font-medium text-[#0F172A] hover:bg-[#F8FAFC] transition-colors"
+                    >
+                      {themeMode === 'dark' ? (
+                        <Sun className="h-4 w-4 text-amber-400" />
+                      ) : (
+                        <Moon className="h-4 w-4 text-[#64748B]" />
+                      )}
+                      <span>Tema {themeMode === 'dark' ? 'Claro' : 'Oscuro'}</span>
+                    </button>
+
+                    {canInviteMembers && company && (
                       <button
                         type="button"
                         onClick={() => void handleCopyCompanyId()}
-                        className="inline-flex items-center gap-1 text-[#D1D5DB] hover:text-[#FFFFFF]"
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] font-medium text-[#0F172A] hover:bg-[#F8FAFC] transition-colors"
+                        title={`ID de empresa: ${company.id}`}
                       >
-                        {copiedId ? (
-                          <>
-                            <Check className="h-3 w-3 text-[#5E9E76]" />
-                            Copiado
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" />
-                            Copiar
-                          </>
-                        )}
+                        <span className="flex items-center gap-2">
+                          {copiedId ? (
+                            <Check className="h-4 w-4 text-[#10B981]" />
+                          ) : (
+                            <Copy className="h-4 w-4 text-[#64748B]" />
+                          )}
+                          <span>{copiedId ? 'ID copiado' : 'Copiar ID de empresa'}</span>
+                        </span>
                       </button>
-                    </div>
-                    <p className="truncate rounded-[3px] border border-white/[0.07] bg-[#0B0D10] px-2 py-1 font-mono text-[10px] text-[#9CA3AF]">
-                      {company.id}
-                    </p>
+                    )}
+
+                    {pendingOfflineCount > 0 && isOnline && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void syncOfflineQueue();
+                          setStatusMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] font-medium text-[#0F172A] hover:bg-[#F8FAFC]"
+                      >
+                        <span className="flex items-center gap-2">
+                          <RefreshCw className="h-4 w-4 text-[#F59E0B]" />
+                          Sincronizar ({pendingOfflineCount})
+                        </span>
+                      </button>
+                    )}
                   </div>
-                )}
 
-                <div className="flex items-center gap-2 border-t border-white/[0.07] pt-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      onOpenSettings();
-                    }}
-                    className="flex-1 rounded-[4px] border border-white/[0.09] bg-white/[0.04] py-1.5 text-[11.5px] font-medium text-[#F5F5F5] hover:bg-white/[0.08]"
-                  >
-                    Configuración
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      void signOut();
-                    }}
-                    className="inline-flex items-center justify-center gap-1 rounded-[4px] border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11.5px] font-medium text-[#C75B5B] hover:bg-red-500/20"
-                  >
-                    <LogOut className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    Salir
-                  </button>
+                  <div className="flex items-center gap-2 border-t border-[#F1F5F9] pt-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusMenuOpen(false);
+                        onOpenSettings();
+                      }}
+                      className="flex-1 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] py-1.5 text-[12px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                    >
+                      Configuración
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusMenuOpen(false);
+                        void signOut();
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 text-[12px] font-semibold text-[#DC2626] hover:bg-[#FEE2E2]"
+                    >
+                      <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      Salir
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* Native Desktop Window Controls — Visible ONLY in Electron (.exe) or Tauri */}
-          {isDesktopApp && (
-            <div className="app-no-drag ml-1 flex h-full shrink-0 items-center border-l border-white/[0.07]">
-              <button
-                type="button"
-                onClick={handleMinimize}
-                className="app-no-drag flex h-full w-10 items-center justify-center text-[#9CA3AF] hover:bg-white/10 hover:text-[#FFFFFF] transition-colors"
-                title="Minimizar"
-                aria-label="Minimizar ventana"
-              >
-                <Minus className="h-3.5 w-3.5" strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleMaximize}
-                className="app-no-drag flex h-full w-10 items-center justify-center text-[#9CA3AF] hover:bg-white/10 hover:text-[#FFFFFF] transition-colors"
-                title={isMaximized ? 'Restaurar' : 'Maximizar'}
-                aria-label={isMaximized ? 'Restaurar ventana' : 'Maximizar ventana'}
-              >
-                {isMaximized ? (
-                  <Copy className="h-3 w-3" strokeWidth={1.5} />
-                ) : (
-                  <Square className="h-3 w-3" strokeWidth={1.5} />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleClose}
-                className="app-no-drag flex h-full w-10 items-center justify-center text-[#9CA3AF] hover:bg-red-500/80 hover:text-white transition-colors"
-                title="Cerrar"
-                aria-label="Cerrar aplicación"
-              >
-                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-              </button>
+              )}
             </div>
-          )}
+          </div>
         </div>
       </header>
 
-      {/* Constant Strategic Vision Strip (editable only by gerente) */}
-      {company && (company.vision || isGerente) && (
-        <div className="flex min-h-[28px] items-center justify-between gap-3 border-b border-white/[0.05] bg-[#0B0D10] px-4 py-1">
-          {editingVision ? (
-            <form
-              onSubmit={(e) => void handleSaveVision(e)}
-              className="flex w-full items-center gap-2"
-            >
-              <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.08em] text-[#6B7280]">
-                VISIÓN
-              </span>
-              <input
-                type="text"
-                value={visionDraft}
-                onChange={(e) => setVisionDraft(e.target.value)}
-                placeholder="Define el norte estratégico de la empresa..."
-                className="app-no-drag h-6 flex-1 rounded-[3px] border border-white/[0.15] bg-[#12151B] px-2 text-[11.5px] text-[#F5F5F5] focus:border-[#FFFFFF] focus:outline-none"
-                autoFocus
-              />
+      {/* Responsive Notifications Popover (Desktop + Mobile) */}
+      {notifOpen && (
+        <div className="fixed left-4 top-14 md:left-auto md:right-8 md:top-20 z-50 w-[calc(100vw-2rem)] max-w-80 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-xl">
+          <div className="flex items-center justify-between border-b border-[#F1F5F9] px-4 py-3">
+            <span className="text-[13px] font-bold text-[#0F172A]">
+              Alertas y validaciones
+            </span>
+            <span className="rounded-full bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#475569]">
+              {alerts.total}
+            </span>
+          </div>
+
+          <div className="max-h-80 divide-y divide-[#F1F5F9] overflow-y-auto">
+            {alerts.slaAlerts.map((sa) => (
               <button
-                type="submit"
-                disabled={savingVision}
-                className="app-no-drag inline-flex h-6 items-center gap-1 rounded-[3px] bg-[#FFFFFF] px-2 text-[11px] font-medium text-[#0B0D10] hover:bg-[#E5E5E5] disabled:opacity-50"
+                key={sa.id}
+                type="button"
+                onClick={() => {
+                  if (sa.taskId) {
+                    navigateToTask(sa.taskId);
+                  } else if (sa.kind === 'missing_checkin') {
+                    setOrgSection('attendance');
+                    setActiveView('equipo');
+                  }
+                  setNotifOpen(false);
+                }}
+                className="flex w-full items-start gap-2.5 px-4 py-3 text-left hover:bg-[#F8FAFC]"
               >
-                <Check className="h-3 w-3" />
-                Guardar
+                <span
+                  className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: sa.severity === 'danger' ? '#EF4444' : '#F59E0B',
+                  }}
+                />
+                <div className="min-w-0">
+                  <p className="truncate text-[12.5px] font-semibold text-[#0F172A]">
+                    {sa.title}
+                  </p>
+                  <p className="text-[11.5px] text-[#64748B]">{sa.subtitle}</p>
+                </div>
+              </button>
+            ))}
+
+            {alerts.pendingVal.map((t) => {
+              const directSup = getDirectSupervisor(profiles, t.assigned_to);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveView('tareas');
+                    setDirectionQuickFilter('en_validacion');
+                    setNotifOpen(false);
+                  }}
+                  className="flex w-full items-start gap-2.5 px-4 py-3 text-left hover:bg-[#F8FAFC]"
+                >
+                  <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]" />
+                  <div className="min-w-0">
+                    <p className="truncate text-[12.5px] font-semibold text-[#0F172A]">
+                      {t.title}
+                    </p>
+                    <p className="text-[11.5px] text-[#64748B]">
+                      En validación ·{' '}
+                      {directSup ? `Valida: ${directSup.full_name}` : 'Supervisión'}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+
+            {alerts.atRiskTasks.map((t) => (
+              <button
+                key={`risk-${t.id}`}
+                type="button"
+                onClick={() => {
+                  setActiveView('tareas');
+                  setDirectionQuickFilter(isTaskOverdue(t) ? 'vencidas' : 'all');
+                  setNotifOpen(false);
+                }}
+                className="flex w-full items-start gap-2.5 px-4 py-3 text-left hover:bg-[#F8FAFC]"
+              >
+                <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#EF4444]" />
+                <div className="min-w-0">
+                  <p className="truncate text-[12.5px] font-semibold text-[#0F172A]">
+                    {t.title}
+                  </p>
+                  <p className="text-[11.5px] text-[#64748B]">
+                    Tarea en riesgo · Límite {t.due_date}
+                  </p>
+                </div>
+              </button>
+            ))}
+
+            {alerts.atRiskObj.map((o) => (
+              <button
+                key={`obj-${o.id}`}
+                type="button"
+                onClick={() => {
+                  setActiveView('metas');
+                  setNotifOpen(false);
+                }}
+                className="flex w-full items-start gap-2.5 px-4 py-3 text-left hover:bg-[#F8FAFC]"
+              >
+                <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]" />
+                <div className="min-w-0">
+                  <p className="truncate text-[12.5px] font-semibold text-[#0F172A]">
+                    {o.title}
+                  </p>
+                  <p className="text-[11.5px] text-[#64748B]">
+                    Meta en riesgo · Límite {o.deadline}
+                  </p>
+                </div>
+              </button>
+            ))}
+
+            {alerts.total === 0 && (
+              <div className="px-4 py-6 text-center text-[12.5px] text-[#64748B]">
+                Sin alertas pendientes.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Slide-Over Hamburger Drawer (< 768px) */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/50 backdrop-blur-[1px] md:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="flex h-full w-72 flex-col justify-between bg-[#0F172A] p-5 text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <div className="flex items-center justify-between pb-5 border-b border-white/10">
+                <StreLogo size={24} showWordmark variant="dark" />
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {currentProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveView('perfil');
+                    setMobileMenuOpen(false);
+                  }}
+                  className="my-4 flex w-full items-center justify-between gap-2 rounded-xl bg-white/[0.06] p-3 text-left hover:bg-white/[0.09] transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {currentProfile.avatar_url ? (
+                      <img
+                        src={currentProfile.avatar_url}
+                        alt={currentProfile.full_name}
+                        className="h-9 w-9 shrink-0 rounded-full object-cover border border-white/15"
+                      />
+                    ) : (
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-300">
+                        <User className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-[13.5px] font-bold text-white">
+                        {currentProfile.full_name}
+                      </p>
+                      <p className="truncate text-[11.5px] text-slate-400">
+                        {getMemberDisplayTitle(currentProfile, companyRoles)}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: statusDotColor }}
+                  />
+                </button>
+              )}
+
+              <nav className="space-y-1">
+                {[
+                  {
+                    id: 'inicio',
+                    label: 'Inicio',
+                    icon: <Home className="h-4 w-4" />,
+                    active: activeView === 'inicio' && controlSection === 'dashboard',
+                    onClick: () => {
+                      setControlSection('dashboard');
+                      setActiveView('inicio');
+                      setMobileMenuOpen(false);
+                    },
+                  },
+                  {
+                    id: 'metas',
+                    label: 'Metas',
+                    icon: <Target className="h-4 w-4" />,
+                    active: activeView === 'metas',
+                    onClick: () => {
+                      setActiveView('metas' as StreView);
+                      setMobileMenuOpen(false);
+                    },
+                  },
+                  {
+                    id: 'tareas',
+                    label: 'Tareas',
+                    icon: <CheckSquare className="h-4 w-4" />,
+                    active: activeView === 'tareas',
+                    onClick: () => {
+                      setActiveView('tareas' as StreView);
+                      setMobileMenuOpen(false);
+                    },
+                  },
+                  {
+                    id: 'equipo',
+                    label: 'Equipo',
+                    icon: <Users className="h-4 w-4" />,
+                    active: activeView === 'equipo',
+                    onClick: () => {
+                      setActiveView('equipo' as StreView);
+                      setMobileMenuOpen(false);
+                    },
+                  },
+                  {
+                    id: 'canales',
+                    label: 'Canales',
+                    icon: <MessageSquare className="h-4 w-4" />,
+                    active: activeView === 'canales',
+                    onClick: () => {
+                      setActiveView('canales' as StreView);
+                      setMobileMenuOpen(false);
+                    },
+                  },
+                  ...(canViewActivity
+                    ? [
+                        {
+                          id: 'actividad',
+                          label: 'Actividad',
+                          icon: <Activity className="h-4 w-4" />,
+                          active: activeView === 'inicio' && controlSection !== 'dashboard',
+                          onClick: () => {
+                            setControlSection('logs');
+                            setActiveView('inicio');
+                            setMobileMenuOpen(false);
+                          },
+                        },
+                      ]
+                    : []),
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={m.onClick}
+                    className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-[13.5px] font-medium ${
+                      m.active
+                        ? 'bg-[#2563EB] text-white font-semibold'
+                        : 'text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {m.icon}
+                    <span>{m.label}</span>
+                  </button>
+                ))}
+              </nav>
+            </div>
+
+            <div className="space-y-1 border-t border-white/10 pt-3">
+              {canInviteMembers && company && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCompanyId()}
+                  className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-[13px] font-medium text-slate-300 hover:bg-white/10"
+                >
+                  {copiedId ? (
+                    <Check className="h-4 w-4 text-[#10B981]" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                  <span>{copiedId ? 'ID copiado' : 'Copiar ID de empresa'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
+                className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-[13px] font-medium text-slate-300 hover:bg-white/10"
+              >
+                {themeMode === 'dark' ? (
+                  <Sun className="h-4 w-4 text-amber-400" />
+                ) : (
+                  <Moon className="h-4 w-4" />
+                )}
+                <span>Tema {themeMode === 'dark' ? 'Claro' : 'Oscuro'}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setEditingVision(false)}
-                className="app-no-drag inline-flex h-6 items-center rounded-[3px] border border-white/[0.1] px-2 text-[11px] text-[#9CA3AF] hover:text-[#F5F5F5]"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenSettings();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-[13px] font-medium text-slate-300 hover:bg-white/10"
               >
-                Cancelar
+                <Settings className="h-4 w-4" />
+                <span>Configuración</span>
               </button>
-            </form>
-          ) : (
-            <>
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.08em] text-[#6B7280]">
-                  VISIÓN
-                </span>
-                <p className="truncate text-[11px] text-[#9CA3AF]">
-                  {company.vision || 'Define la visión corporativa como referencia constante para tu equipo.'}
-                </p>
-              </div>
-              {isGerente && (
-                <button
-                  type="button"
-                  onClick={handleStartEditVision}
-                  className="app-no-drag inline-flex shrink-0 items-center gap-1 text-[10.5px] text-[#6B7280] hover:text-[#FFFFFF] transition-colors"
-                  title="Editar Visión de la empresa"
-                >
-                  <Edit2 className="h-2.5 w-2.5" strokeWidth={1.5} />
-                  <span className="hidden sm:inline">Editar</span>
-                </button>
-              )}
-            </>
-          )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void signOut();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-[13px] font-medium text-red-400 hover:bg-red-500/10"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Cerrar sesión</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

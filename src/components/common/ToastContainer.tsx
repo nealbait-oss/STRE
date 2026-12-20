@@ -13,29 +13,29 @@ export const ToastContainer: React.FC = () => {
       {toasts.map((toast) => {
         const dotColor =
           toast.tone === 'ok'
-            ? '#5E9E76'
+            ? '#22C55E'
             : toast.tone === 'risk'
-              ? '#C4934A'
+              ? '#F59E0B'
               : toast.tone === 'danger'
-                ? '#C75B5B'
-                : '#FFFFFF';
+                ? '#EF4444'
+                : '#2563EB';
 
         return (
           <div
             key={toast.id}
-            className="pointer-events-auto flex items-start gap-2.5 rounded-[4px] border border-[#3A3A3A] bg-[#1A1A1A] px-3.5 py-2.5"
+            className="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3 shadow-lg"
           >
             <span
-              className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+              className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
               style={{ backgroundColor: dotColor }}
               aria-hidden="true"
             />
             <div className="min-w-0 flex-1">
-              <p className="text-[12.5px] font-medium text-[#F5F5F5] leading-snug">
+              <p className="text-[13px] font-semibold text-[#0F172A] leading-snug">
                 {toast.title}
               </p>
               {toast.description && (
-                <p className="mt-0.5 text-[11.5px] text-[#A0A0A0] leading-snug">
+                <p className="mt-0.5 text-[12px] text-[#64748B] leading-snug">
                   {toast.description}
                 </p>
               )}
@@ -43,10 +43,10 @@ export const ToastContainer: React.FC = () => {
             <button
               type="button"
               onClick={() => dismissToast(toast.id)}
-              className="p-0.5 text-[#707070] hover:text-[#FFFFFF]"
+              className="p-0.5 text-[#94A3B8] hover:text-[#0F172A]"
               aria-label="Cerrar notificación"
             >
-              <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <X className="h-3.5 w-3.5" strokeWidth={1.75} />
             </button>
           </div>
         );

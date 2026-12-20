@@ -18,13 +18,13 @@ export const FieldGroup: React.FC<FieldGroupProps> = ({
   <div>
     <label className="ent-label">
       {label}
-      {required && <span className="ml-0.5 text-[#F5F5F5]">*</span>}
+      {required && <span className="ml-0.5 text-[#EF4444]">*</span>}
     </label>
     {children}
     {error ? (
-      <p className="mt-1 text-[11px] text-[#C75B5B]">{error}</p>
+      <p className="mt-1 text-[11.5px] text-[#DC2626]">{error}</p>
     ) : hint ? (
-      <p className="mt-1 text-[11px] text-[#707070]">{hint}</p>
+      <p className="mt-1 text-[11.5px] text-[#64748B]">{hint}</p>
     ) : null}
   </div>
 );
@@ -49,16 +49,20 @@ export const SwitchToggle: React.FC<SwitchToggleProps> = ({
     aria-label={ariaLabel}
     disabled={disabled}
     onClick={onChange}
-    className={`relative h-5 w-9 shrink-0 rounded-[3px] border transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed ${
-      checked
-        ? 'border-[#FFFFFF] bg-[#FFFFFF]'
-        : 'border-[#3A3A3A] bg-[#0D0D0D]'
-    }`}
+    className="inline-flex min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 shrink-0 items-center justify-center rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
   >
     <span
-      className={`block h-3.5 w-3.5 rounded-[2px] transition-transform duration-150 ${
-        checked ? 'translate-x-[17px] bg-[#0A0A0A]' : 'translate-x-[2px] bg-[#707070]'
+      className={`relative block h-5 w-9 rounded-full border transition-colors duration-150 ${
+        checked
+          ? 'border-[#2563EB] bg-[#2563EB]'
+          : 'border-[#CBD5E1] bg-[#E2E8F0]'
       }`}
-    />
+    >
+      <span
+        className={`mt-[2px] block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+          checked ? 'translate-x-[17px]' : 'translate-x-[2px]'
+        }`}
+      />
+    </span>
   </button>
 );

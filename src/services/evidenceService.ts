@@ -3,14 +3,28 @@ import { TaskEvidence } from '../types/stre';
 
 export const EVIDENCE_BUCKET = 'task-evidences';
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
-const ALLOWED_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const ALLOWED_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+]);
+const ALLOWED_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif', 'avif']);
 
 function inferExtension(file: File): string {
   const fromMime: Record<string, string> = {
     'image/png': 'png',
     'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
     'image/webp': 'webp',
     'image/gif': 'gif',
+    'image/heic': 'heic',
+    'image/heif': 'heif',
+    'image/avif': 'avif',
   };
   if (fromMime[file.type]) return fromMime[file.type];
   const ext = file.name.split('.').pop()?.toLowerCase();
@@ -18,7 +32,11 @@ function inferExtension(file: File): string {
 }
 
 export function validateImageFile(file: File): string | null {
-  if (!file.type.startsWith('image/') || !ALLOWED_MIME.has(file.type)) {
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const mimeOk = file.type
+    ? file.type.startsWith('image/') && ALLOWED_MIME.has(file.type.toLowerCase())
+    : ALLOWED_EXT.has(ext);
+  if (!mimeOk && !ALLOWED_EXT.has(ext)) {
     return `Formato no admitido (${file.name || file.type}). Usa PNG, JPG, WEBP o GIF.`;
   }
   if (file.size > MAX_FILE_BYTES) {

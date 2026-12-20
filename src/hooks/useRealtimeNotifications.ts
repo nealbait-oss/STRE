@@ -1,9 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useStreStore } from '../store/useStreStore';
 import { canUserApproveTask, formatTaskCode } from '../services/tasksService';
+import { computeSlaAlerts } from '../services/slaService';
+import { resolveUserPermissions } from '../services/rolesService';
 
 export function dispatchDesktopNotification(title: string, body: string): void {
   if (typeof window === 'undefined') return;
+  if (window.localStorage.getItem('stre_notifications_enabled') === 'false') return;
 
   // 1. Native Windows Desktop Executable (.exe via Electron IPC)
   if (window.streDesktop?.notify) {
@@ -16,7 +19,7 @@ export function dispatchDesktopNotification(title: string, body: string): void {
     try {
       new Notification(title, {
         body,
-        icon: '/stre-icon-192.png',
+        icon: '/stre-icon-192.png?v=2',
       });
     } catch {
       // ignore on mobile browsers requiring SW showNotification
@@ -25,15 +28,24 @@ export function dispatchDesktopNotification(title: string, body: string): void {
 }
 
 export function useRealtimeNotifications(): void {
+  const company = useStreStore((s) => s.company);
   const currentProfile = useStreStore((s) => s.currentProfile);
+  const companyRoles = useStreStore((s) => s.companyRoles);
   const profiles = useStreStore((s) => s.profiles);
   const tasks = useStreStore((s) => s.tasks);
+  const attendanceLogs = useStreStore((s) => s.attendanceLogs);
   const chatChannels = useStreStore((s) => s.chatChannels);
   const chatMembers = useStreStore((s) => s.chatMembers);
   const chatMessages = useStreStore((s) => s.chatMessages);
 
+  const permissions = useMemo(
+    () => resolveUserPermissions(currentProfile, companyRoles, company),
+    [currentProfile, companyRoles, company]
+  );
+
   const prevValidationIdsRef = useRef<Set<string> | null>(null);
   const prevLastMsgIdRef = useRef<string | null>(null);
+  const sentSlaKeysRef = useRef<Set<string>>(new Set());
 
   // Request non-intrusive web notification permission once authenticated
   useEffect(() => {
@@ -65,7 +77,7 @@ export function useRealtimeNotifications(): void {
         if (
           !prevValidationIdsRef.current.has(task.id) &&
           task.assigned_to !== currentProfile.id &&
-          canUserApproveTask(currentProfile, task, profiles)
+          canUserApproveTask(currentProfile, task, profiles, permissions, companyRoles, company)
         ) {
           const assignee = profiles.find((p) => p.id === task.assigned_to);
           dispatchDesktopNotification(
@@ -77,7 +89,7 @@ export function useRealtimeNotifications(): void {
     }
 
     prevValidationIdsRef.current = currentSet;
-  }, [tasks, currentProfile, profiles]);
+  }, [tasks, currentProfile, profiles, permissions, companyRoles, company]);
 
   // Watch for incoming chat messages in assigned channels
   useEffect(() => {
@@ -91,7 +103,7 @@ export function useRealtimeNotifications(): void {
       latest.sender_id !== currentProfile.id
     ) {
       const isAssigned =
-        currentProfile.role === 'gerente' ||
+        permissions.view_all_kpis ||
         chatMembers.some(
           (m) => m.channel_id === latest.channel_id && m.user_id === currentProfile.id
         );
@@ -109,5 +121,42 @@ export function useRealtimeNotifications(): void {
     }
 
     prevLastMsgIdRef.current = latest.id;
-  }, [chatMessages, currentProfile, chatChannels, chatMembers, profiles]);
+  }, [chatMessages, currentProfile, chatChannels, chatMembers, profiles, permissions.view_all_kpis]);
+
+  // Periodic SLA Check (every 5 minutes + initial check after 8s):
+  // Upcoming deadlines, stalled validations, and late/missing shift check-ins
+  useEffect(() => {
+    if (!currentProfile) {
+      sentSlaKeysRef.current.clear();
+      return;
+    }
+
+    const evaluateSla = () => {
+      const alerts = computeSlaAlerts({
+        currentProfile,
+        profiles,
+        tasks,
+        attendanceLogs,
+        permissions,
+        companyRoles,
+        company,
+      });
+
+      for (const alert of alerts) {
+        if (sentSlaKeysRef.current.has(alert.id)) continue;
+        sentSlaKeysRef.current.add(alert.id);
+        if (alert.kind === 'stalled_validation' || alert.kind === 'missing_checkin' || alert.kind === 'due_soon') {
+          dispatchDesktopNotification(`STRE · ${alert.title}`, alert.subtitle);
+        }
+      }
+    };
+
+    const initialTimer = window.setTimeout(evaluateSla, 8000);
+    const interval = window.setInterval(evaluateSla, 5 * 60 * 1000);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+    };
+  }, [currentProfile, profiles, tasks, attendanceLogs, permissions, companyRoles, company]);
 }

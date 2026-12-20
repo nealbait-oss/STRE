@@ -79,19 +79,19 @@ export function DataTable<T extends { id: string }>({
     visibleRows.every((r) => selectedIds?.has(r.id));
 
   return (
-    <div className="overflow-hidden rounded-[6px] border border-white/[0.07] bg-[#12151B]">
+    <div className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#FFFFFF]">
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left">
-          <thead className="sticky top-0 z-10 border-b border-white/[0.07] bg-[#0F1217]">
+          <thead className="sticky top-0 z-10 border-b border-[#E2E8F0] bg-[#F8FAFC]">
             <tr>
               {selectable && (
-                <th className="w-9 px-3.5 py-2.5">
+                <th className="w-9 px-4 py-3">
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
                     onChange={() => onToggleSelectAll?.(visibleRows.map((r) => r.id))}
                     aria-label="Seleccionar filas visibles"
-                    className="h-3.5 w-3.5 rounded-[2px] border border-white/20 bg-[#0B0D10] accent-[#FFFFFF] cursor-pointer"
+                    className="h-3.5 w-3.5 rounded border border-[#CBD5E1] bg-[#FFFFFF] accent-[#2563EB] cursor-pointer"
                   />
                 </th>
               )}
@@ -107,7 +107,7 @@ export function DataTable<T extends { id: string }>({
                 return (
                   <th
                     key={col.key}
-                    className={`px-4 py-2.5 text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#6B7280] whitespace-nowrap ${alignCls} ${
+                    className={`px-5 py-3 text-[12.5px] font-medium text-[#64748B] whitespace-nowrap ${alignCls} ${
                       col.widthClass ?? ''
                     }`}
                   >
@@ -115,19 +115,19 @@ export function DataTable<T extends { id: string }>({
                       <button
                         type="button"
                         onClick={() => handleSort(col.key)}
-                        className={`inline-flex items-center gap-1 hover:text-[#FFFFFF] transition-colors ${
+                        className={`inline-flex items-center gap-1 hover:text-[#0F172A] transition-colors ${
                           col.align === 'right' ? 'flex-row-reverse' : ''
                         }`}
                       >
                         <span>{col.header}</span>
                         {sortKey === col.key ? (
                           sortDir === 'asc' ? (
-                            <ArrowUp className="h-3 w-3 text-[#FFFFFF]" strokeWidth={1.75} />
+                            <ArrowUp className="h-3 w-3 text-[#2563EB]" strokeWidth={1.75} />
                           ) : (
-                            <ArrowDown className="h-3 w-3 text-[#FFFFFF]" strokeWidth={1.75} />
+                            <ArrowDown className="h-3 w-3 text-[#2563EB]" strokeWidth={1.75} />
                           )
                         ) : (
-                          <ArrowUpDown className="h-3 w-3 text-[#4B5563]" strokeWidth={1.5} />
+                          <ArrowUpDown className="h-3 w-3 text-[#94A3B8]" strokeWidth={1.5} />
                         )}
                       </button>
                     ) : (
@@ -139,15 +139,15 @@ export function DataTable<T extends { id: string }>({
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-white/[0.05]">
+          <tbody className="divide-y divide-[#F1F5F9]">
             {visibleRows.length === 0 ? (
               <tr>
                 <td
                   colSpan={columns.length + (selectable ? 1 : 0)}
                   className="px-6 py-12 text-center"
                 >
-                  <p className="text-[13px] font-medium text-[#D1D5DB]">{emptyTitle}</p>
-                  <p className="mt-1 text-[12px] text-[#6B7280]">{emptyDescription}</p>
+                  <p className="text-[13.5px] font-semibold text-[#334155]">{emptyTitle}</p>
+                  <p className="mt-1 text-[12.5px] text-[#64748B]">{emptyDescription}</p>
                 </td>
               </tr>
             ) : (
@@ -161,13 +161,13 @@ export function DataTable<T extends { id: string }>({
                       onRowClick ? 'cursor-pointer' : ''
                     } ${
                       isSelected
-                        ? 'bg-white/[0.06]'
-                        : 'hover:bg-white/[0.03]'
+                        ? 'bg-blue-50/70'
+                        : 'hover:bg-[#F8FAFC]'
                     }`}
                   >
                     {selectable && (
                       <td
-                        className="w-9 px-3.5 py-3"
+                        className="w-9 px-3.5 py-3.5"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -175,7 +175,7 @@ export function DataTable<T extends { id: string }>({
                           checked={Boolean(selectedIds?.has(row.id))}
                           onChange={() => onToggleSelect?.(row.id)}
                           aria-label="Seleccionar fila"
-                          className="h-3.5 w-3.5 rounded-[2px] border border-white/20 bg-[#0B0D10] accent-[#FFFFFF] cursor-pointer"
+                          className="h-3.5 w-3.5 rounded-[3px] border border-[#CBD5E1] bg-[#FFFFFF] accent-[#2563EB] cursor-pointer"
                         />
                       </td>
                     )}
@@ -191,7 +191,7 @@ export function DataTable<T extends { id: string }>({
                       return (
                         <td
                           key={col.key}
-                          className={`px-4 py-3 text-[12.5px] text-[#F5F5F5] align-middle ${alignCls} ${
+                          className={`px-5 py-3.5 text-[13.5px] text-[#0F172A] align-middle ${alignCls} ${
                             col.widthClass ?? ''
                           }`}
                         >
@@ -208,7 +208,7 @@ export function DataTable<T extends { id: string }>({
       </div>
 
       {totalPages > 1 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-2 text-[11px] text-[#9CA3AF]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F1F5F9] bg-[#FFFFFF] px-5 py-3 text-[12px] text-[#64748B]">
           <span className="font-mono tabular-nums">
             {startIdx + 1}–{Math.min(startIdx + pageSize, sorted.length)} de {sorted.length}
           </span>
@@ -218,19 +218,19 @@ export function DataTable<T extends { id: string }>({
               type="button"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-white/[0.09] bg-white/[0.03] px-2 text-[11px] text-[#F5F5F5] hover:bg-white/[0.07] disabled:opacity-35"
+              className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 text-[11.5px] font-medium text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-40"
             >
               <ChevronLeft className="h-3 w-3" />
               Ant.
             </button>
-            <span className="font-mono text-[11px] text-[#9CA3AF] px-1">
+            <span className="font-mono text-[11px] text-[#64748B] px-1">
               {safePage}/{totalPages}
             </span>
             <button
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-white/[0.09] bg-white/[0.03] px-2 text-[11px] text-[#F5F5F5] hover:bg-white/[0.07] disabled:opacity-35"
+              className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#CBD5E1] bg-[#FFFFFF] px-2.5 text-[11.5px] font-medium text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-40"
             >
               Sig.
               <ChevronRight className="h-3 w-3" />

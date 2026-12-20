@@ -21,27 +21,35 @@ export const Card: React.FC<CardProps> = ({
 }) => {
   return (
     <section
-      className={`rounded-[6px] border border-white/[0.07] bg-[#12151B] ${className}`}
+      className={`rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] ${className}`}
     >
       {(title || actions || meta) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1F5F9] px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               {title && (
-                <h2 className="text-[12.5px] font-semibold tracking-[-0.01em] text-[#F5F5F5]">
+                <h2 className="text-[15.5px] font-bold tracking-[-0.01em] text-[#0F172A]">
                   {title}
                 </h2>
               )}
-              {meta && <span className="font-mono text-[11px] text-[#6B7280]">{meta}</span>}
+              {meta && (
+                <span className="rounded-full bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#64748B]">
+                  {meta}
+                </span>
+              )}
             </div>
             {subtitle && (
-              <p className="mt-0.5 text-[11.5px] text-[#9CA3AF]">{subtitle}</p>
+              <p className="mt-0.5 text-[12.5px] text-[#64748B]">{subtitle}</p>
             )}
           </div>
-          {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+          {actions && (
+            <div className="flex w-full sm:w-auto min-w-0 flex-wrap items-center gap-2">
+              {actions}
+            </div>
+          )}
         </div>
       )}
-      <div className={noPadding ? '' : 'p-5'}>{children}</div>
+      <div className={noPadding ? '' : 'p-4 sm:p-6'}>{children}</div>
     </section>
   );
 };

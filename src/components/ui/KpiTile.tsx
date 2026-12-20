@@ -4,70 +4,85 @@ interface KpiTileProps {
   label: string;
   value: string | number;
   subtext?: string;
-  tone?: 'neutral' | 'ok' | 'warn' | 'danger';
+  tone?: 'neutral' | 'ok' | 'warn' | 'danger' | 'blue';
   progress?: number;
+  icon?: React.ReactNode;
   active?: boolean;
   onClick?: () => void;
 }
 
-const TONE_DOT: Record<NonNullable<KpiTileProps['tone']>, string> = {
-  neutral: '#707070',
-  ok: '#5E9E76',
-  warn: '#C4934A',
-  danger: '#C75B5B',
+const TONE_COLOR: Record<NonNullable<KpiTileProps['tone']>, string> = {
+  neutral: '#94A3B8',
+  blue: '#2563EB',
+  ok: '#10B981',
+  warn: '#F59E0B',
+  danger: '#EF4444',
+};
+
+const TONE_BG: Record<NonNullable<KpiTileProps['tone']>, string> = {
+  neutral: 'bg-slate-100 text-[#64748B]',
+  blue: 'bg-blue-50 text-[#2563EB]',
+  ok: 'bg-emerald-50 text-[#10B981]',
+  warn: 'bg-amber-50 text-[#D97706]',
+  danger: 'bg-red-50 text-[#DC2626]',
 };
 
 export const KpiTile: React.FC<KpiTileProps> = ({
   label,
   value,
   subtext,
-  tone = 'neutral',
+  tone = 'blue',
   progress,
+  icon,
   active = false,
   onClick,
 }) => {
   const interactive = Boolean(onClick);
   const Tag = interactive ? 'button' : 'div';
+  const barColor = TONE_COLOR[tone];
 
   return (
     <Tag
       type={interactive ? 'button' : undefined}
       onClick={onClick}
-      className={`group relative flex flex-col justify-center rounded-[6px] border px-4 py-3 text-left transition-colors duration-150 ${
+      className={`group relative flex flex-col justify-between rounded-xl border p-3.5 sm:p-5 text-left transition-colors duration-150 ${
         active
-          ? 'border-white/30 bg-[#171B22]'
-          : 'border-white/[0.07] bg-[#12151B]'
-      } ${interactive ? 'cursor-pointer hover:border-white/20 hover:bg-[#161A22]' : ''}`}
+          ? 'border-[#2563EB] bg-[#FFFFFF] ring-2 ring-[#2563EB]/15'
+          : 'border-[#E2E8F0] bg-[#FFFFFF]'
+      } ${interactive ? 'cursor-pointer hover:border-[#CBD5E1]' : ''}`}
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className="h-1.5 w-1.5 shrink-0 rounded-full"
-            style={{ backgroundColor: TONE_DOT[tone] }}
-            aria-hidden="true"
-          />
-          <span className="truncate text-[12px] font-medium text-[#9CA3AF] group-hover:text-[#D1D5DB] transition-colors">
-            {label}
+      <div>
+        {icon && (
+          <div
+            className={`mb-2.5 sm:mb-3.5 inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg ${TONE_BG[tone]}`}
+          >
+            {icon}
+          </div>
+        )}
+
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-2xl sm:text-3xl font-bold leading-none tracking-tight text-[#0F172A] tabular-nums">
+            {value}
           </span>
           {subtext && (
-            <span className="hidden xl:inline truncate text-[11px] text-[#6B7280]">
-              · {subtext}
+            <span className="truncate text-[11px] sm:text-[11.5px] font-medium text-[#64748B]">
+              {subtext}
             </span>
           )}
         </div>
 
-        <span className="shrink-0 font-mono text-[17px] font-semibold leading-none tracking-tight text-[#FFFFFF] tabular-nums">
-          {value}
-        </span>
+        <p className="mt-1.5 text-[12px] sm:text-[13px] font-medium text-[#64748B] leading-snug">
+          {label}
+        </p>
       </div>
 
       {typeof progress === 'number' && (
-        <div className="ent-progress-track mt-2.5">
+        <div className="ent-progress-track mt-3 sm:mt-4 h-1.5">
           <div
             className="ent-progress-bar"
             style={{
-              width: `${Math.max(0, Math.min(100, progress))}%`,
-              backgroundColor: tone === 'neutral' ? '#F5F5F5' : TONE_DOT[tone],
+              width: `${Math.max(8, Math.min(100, progress))}%`,
+              backgroundColor: barColor,
             }}
           />
         </div>

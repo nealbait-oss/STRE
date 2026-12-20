@@ -19,7 +19,7 @@ function createWindow() {
     minHeight: 640,
     frame: false,
     titleBarStyle: 'hidden',
-    backgroundColor: '#0B0D10',
+    backgroundColor: '#111827',
     icon: getAppIconPath(),
     show: false,
     webPreferences: {

@@ -35,13 +35,6 @@ export function saveRuntimeSupabaseCredentials(url: string, anonKey: string): vo
   cachedSignature = '';
 }
 
-export function clearRuntimeSupabaseCredentials(): void {
-  window.localStorage.removeItem(RUNTIME_URL_KEY);
-  window.localStorage.removeItem(RUNTIME_ANON_KEY);
-  cachedClient = null;
-  cachedSignature = '';
-}
-
 export function getSupabaseClient(): SupabaseClient {
   const { url, anonKey } = getSupabaseCredentials();
   if (!url || !anonKey) {

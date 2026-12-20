@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, ClipboardPaste, ImagePlus, Upload, X } from 'lucide-react';
+import {
+  Camera,
+  Check,
+  CheckSquare,
+  ClipboardPaste,
+  ImagePlus,
+  Loader2,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { Modal } from '../common/Modal';
-import { Button } from '../ui/Button';
 import { FieldGroup } from '../ui/FormControls';
 import { useStreStore } from '../../store/useStreStore';
 import {
@@ -20,11 +28,23 @@ export const SubmitEvidenceModal: React.FC = () => {
   const evidenceModalTaskId = useStreStore((s) => s.evidenceModalTaskId);
   const openEvidenceModal = useStreStore((s) => s.openEvidenceModal);
   const tasks = useStreStore((s) => s.tasks);
+  const departments = useStreStore((s) => s.departments);
+  const taskChecklists = useStreStore((s) => s.taskChecklists);
+  const toggleChecklistItem = useStreStore((s) => s.toggleChecklistItem);
+  const isOnline = useStreStore((s) => s.isOnline);
   const submitTaskWithEvidence = useStreStore((s) => s.submitTaskWithEvidence);
 
   const task = evidenceModalTaskId
     ? tasks.find((t) => t.id === evidenceModalTaskId) ?? null
     : null;
+
+  const taskDept = task?.department_id
+    ? departments.find((d) => d.id === task.department_id) ?? null
+    : null;
+  const taskChecklist = task ? taskChecklists.filter((c) => c.task_id === task.id) : [];
+  const pendingRequiredSteps = taskChecklist.filter(
+    (c) => c.is_required && !c.is_completed
+  ).length;
 
   const [items, setItems] = useState<PreviewItem[]>([]);
   const [note, setNote] = useState('');
@@ -71,7 +91,6 @@ export const SubmitEvidenceModal: React.FC = () => {
     }
   }, []);
 
-  // Soporte nativo de pegado desde portapapeles (Ctrl + V) mientras el modal está abierto
   useEffect(() => {
     if (!task) return;
     const onPaste = (e: ClipboardEvent) => {
@@ -85,7 +104,6 @@ export const SubmitEvidenceModal: React.FC = () => {
     return () => window.removeEventListener('paste', onPaste);
   }, [task, appendFiles]);
 
-  // Limpiar object URLs al cerrar o cambiar de tarea
   useEffect(() => {
     if (!task) {
       setItems((prev) => {
@@ -108,6 +126,10 @@ export const SubmitEvidenceModal: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!task) return;
+    if (pendingRequiredSteps > 0) {
+      setError('Marca todos los pasos obligatorios del checklist antes de enviar.');
+      return;
+    }
     if (items.length === 0) {
       setError('Debes adjuntar al menos 1 captura de evidencia para enviar a validación.');
       return;
@@ -128,7 +150,7 @@ export const SubmitEvidenceModal: React.FC = () => {
       setError(
         err instanceof Error
           ? err.message
-          : 'No se pudo subir la evidencia. Verifica que el bucket task-evidences esté configurado.'
+          : 'No se pudo subir la evidencia. Verifica tu conexión.'
       );
     } finally {
       setUploading(false);
@@ -139,196 +161,219 @@ export const SubmitEvidenceModal: React.FC = () => {
     <Modal
       open={Boolean(task)}
       onClose={handleClose}
-      title="Entrega y Evidencia"
-      subtitle={
-        task
-          ? `${formatTaskCode(task.id)} · ${task.title}`
-          : 'Adjunta respaldo visual antes de enviar a validación.'
-      }
-      maxWidthClass="max-w-xl"
+      title="Completar tarea"
+      subtitle={task ? formatTaskCode(task.id) : undefined}
+      maxWidthClass="max-w-lg"
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-        {/* Dropzone + File Picker + Ctrl+V Paste Hint */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            const dropped = Array.from(e.dataTransfer.files);
-            if (dropped.length > 0) appendFiles(dropped);
-          }}
-          onClick={() => fileInputRef.current?.click()}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              fileInputRef.current?.click();
-            }
-          }}
-          className={`flex cursor-pointer flex-col items-center justify-center rounded-[6px] border border-dashed px-4 py-6 text-center transition-colors ${
-            dragging
-              ? 'border-[#FFFFFF] bg-[#202020]'
-              : 'border-[#383838] bg-[#101010] hover:border-[#555555] hover:bg-[#161616]'
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              const selected = e.target.files ? Array.from(e.target.files) : [];
-              if (selected.length > 0) appendFiles(selected);
-              e.target.value = '';
-            }}
-          />
-
-          <input
-            ref={cameraInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            className="hidden"
-            onChange={(e) => {
-              const selected = e.target.files ? Array.from(e.target.files) : [];
-              if (selected.length > 0) appendFiles(selected);
-              e.target.value = '';
-            }}
-          />
-
-          <div className="flex h-9 w-9 items-center justify-center rounded-[4px] border border-[#303030] bg-[#1A1A1A] text-[#F5F5F5]">
-            <ImagePlus className="h-4 w-4" strokeWidth={1.5} />
-          </div>
-
-          <p className="mt-2.5 text-[12.5px] font-medium text-[#F5F5F5]">
-            Arrastra tus capturas aquí o selecciona desde tu dispositivo
-          </p>
-
-          <div
-            className="mt-2.5 flex flex-wrap items-center justify-center gap-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Button
-              variant="secondary"
-              size="xs"
-              onClick={() => cameraInputRef.current?.click()}
-            >
-              <Camera className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Tomar foto con cámara
-            </Button>
-            <Button
-              variant="secondary"
-              size="xs"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Elegir de galería / archivos
-            </Button>
-          </div>
-
-          <p className="mt-2 hidden sm:inline-flex items-center gap-1.5 text-[11.5px] text-[#A0A0A0]">
-            <ClipboardPaste className="h-3.5 w-3.5 text-[#707070]" strokeWidth={1.5} />
-            En escritorio también puedes pegar directo con{' '}
-            <kbd className="rounded-[3px] border border-[#303030] bg-[#1A1A1A] px-1.5 py-0.5 font-mono text-[10px] text-[#F5F5F5]">
-              Ctrl + V
-            </kbd>
-          </p>
-          <p className="mt-1 font-mono text-[10px] text-[#707070]">
-            PNG, JPG, WEBP o GIF · Máx. 10 MB por imagen · Mínimo 1 captura obligatoria
-          </p>
-        </div>
-
-        {/* Attached Thumbnails Preview */}
-        {items.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-mono uppercase text-[#A0A0A0]">
-                CAPTURAS ADJUNTAS ({items.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="text-[#D4D4D4] hover:text-[#FFFFFF]"
-              >
-                + Añadir más
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {items.map((item) => (
-                <div
-                  key={item.id}
-                  className="group relative overflow-hidden rounded-[4px] border border-[#303030] bg-[#0D0D0D]"
-                >
-                  <img
-                    src={item.previewUrl}
-                    alt={item.file.name}
-                    className="h-24 w-full object-cover"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => removeItem(item.id)}
-                    className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-[3px] border border-[#303030] bg-[#0A0A0A]/90 text-[#F5F5F5] hover:border-[#C75B5B] hover:text-[#C75B5B]"
-                    title="Quitar imagen"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                  <div className="border-t border-[#242424] px-2 py-1">
-                    <p className="truncate font-mono text-[10px] text-[#A0A0A0]">
-                      {item.file.name}
-                    </p>
-                  </div>
-                </div>
-              ))}
+        {/* Clean Task Summary Pill */}
+        {task && (
+          <div className="flex items-center gap-3.5 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-white">
+              <Check className="h-4 w-4" strokeWidth={2.4} />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-[14px] font-bold text-[#0F172A]">{task.title}</p>
+              <p className="text-[12px] text-[#64748B]">
+                {taskDept?.name ?? 'General'} · {task.due_date}
+                {task.due_time ? `, ${task.due_time.slice(0, 5)}` : ''}
+              </p>
             </div>
           </div>
         )}
 
-        {/* Optional Note */}
-        <FieldGroup label="Nota de entrega (opcional)">
+        {!isOnline && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] font-medium text-[#B45309]">
+            <WifiOff className="h-4 w-4 shrink-0" />
+            <span>
+              Sin conexión. Tu entrega se guardará localmente y se subirá al volver internet.
+            </span>
+          </div>
+        )}
+
+        {taskChecklist.length > 0 && (
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2">
+            <div className="flex items-center justify-between text-[12px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A]">
+                <CheckSquare className="h-4 w-4 text-[#2563EB]" />
+                Checklist ({taskChecklist.filter((c) => c.is_completed).length}/{taskChecklist.length})
+              </span>
+              {pendingRequiredSteps > 0 && (
+                <span className="font-mono text-[10.5px] font-semibold text-[#D97706]">
+                  {pendingRequiredSteps} pendiente(s)
+                </span>
+              )}
+            </div>
+            <ul className="space-y-1.5">
+              {taskChecklist.map((step) => (
+                <li key={step.id}>
+                  <label className="flex items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-2 text-[12.5px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={step.is_completed}
+                      onChange={(e) => void toggleChecklistItem(step.id, e.target.checked)}
+                      className="h-4 w-4 accent-[#2563EB] cursor-pointer"
+                    />
+                    <span
+                      className={
+                        step.is_completed
+                          ? 'line-through text-[#64748B]'
+                          : 'font-medium text-[#0F172A]'
+                      }
+                    >
+                      {step.title}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Dashed Photo Upload Box ("Adjuntar evidencia" -> Camera -> "Subir foto" -> "Min. 1 imagen") */}
+        <div className="space-y-2">
+          <p className="text-[13px] font-semibold text-[#0F172A]">Adjuntar evidencia</p>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              const dropped = Array.from(e.dataTransfer.files);
+              if (dropped.length > 0) appendFiles(dropped);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${
+              dragging
+                ? 'border-[#2563EB] bg-blue-50/40'
+                : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#94A3B8]'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const selected = e.target.files ? Array.from(e.target.files) : [];
+                if (selected.length > 0) appendFiles(selected);
+                e.target.value = '';
+              }}
+            />
+
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                const selected = e.target.files ? Array.from(e.target.files) : [];
+                if (selected.length > 0) appendFiles(selected);
+                e.target.value = '';
+              }}
+            />
+
+            <Camera className="h-9 w-9 text-[#334155]" strokeWidth={1.6} />
+            <p className="mt-2.5 text-[14.5px] font-semibold text-[#0F172A]">Subir foto</p>
+            <p className="mt-0.5 text-[12.5px] text-[#64748B]">Min. 1 imagen</p>
+
+            <div
+              className="mt-4 grid w-full max-w-xs grid-cols-2 gap-2.5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => cameraInputRef.current?.click()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#2563EB] bg-blue-50/70 md:border-[#E2E8F0] md:bg-[#FFFFFF] px-3 text-[13px] font-semibold text-[#2563EB] md:text-[#334155] hover:bg-[#F8FAFC] transition-colors"
+              >
+                <Camera className="h-4 w-4 shrink-0" />
+                Cámara
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-3 text-[13px] font-semibold text-[#334155] hover:bg-[#F8FAFC] transition-colors"
+              >
+                <ImagePlus className="h-4 w-4 shrink-0" />
+                Galería
+              </button>
+            </div>
+
+            <p className="mt-2.5 hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[#64748B]">
+              <ClipboardPaste className="h-3 w-3" />
+              O pega una captura con Ctrl + V
+            </p>
+          </div>
+        </div>
+
+        {/* Previews (large crisp view in mobile before sending) */}
+        {items.length > 0 && (
+          <div className={`grid gap-3 ${items.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            {items.map((item) => (
+              <div
+                key={item.id}
+                className="group relative overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#FFFFFF]"
+              >
+                <img
+                  src={item.previewUrl}
+                  alt={item.file.name}
+                  className={`w-full object-cover ${
+                    items.length === 1 ? 'h-56 max-h-64' : 'h-36'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => removeItem(item.id)}
+                  className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-lg bg-[#FFFFFF]/95 text-[#0F172A] shadow-sm hover:text-[#DC2626]"
+                  title="Quitar imagen"
+                  aria-label="Quitar imagen"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <FieldGroup label="Nota (opcional)">
           <textarea
             rows={2}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="Resume brevemente lo ejecutado o detalles clave para quien valida..."
+            placeholder="Comentarios breves de tu entrega..."
             className="ent-textarea resize-none"
           />
         </FieldGroup>
 
         {error && (
-          <div className="rounded-[4px] border border-[#4D2626] bg-[#1E1313] px-3 py-2 text-[12px] text-[#C75B5B]">
+          <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-[12px] text-[#DC2626]">
             {error}
           </div>
         )}
 
-        {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#262626] pt-3.5">
-          <span className="font-mono text-[10.5px] text-[#707070]">
-            {items.length === 0
-              ? 'REQUISITO: ADJUNTA AL MENOS 1 CAPTURA'
-              : `${items.length} CAPTURA(S) LISTA(S) PARA VALIDACIÓN`}
-          </span>
-
-          <div className="flex items-center gap-2">
-            <Button variant="tertiary" onClick={handleClose} disabled={uploading}>
-              Cancelar
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              loading={uploading}
-              disabled={items.length === 0 || uploading}
-            >
-              <Upload className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Enviar a Validación
-            </Button>
-          </div>
-        </div>
+        {/* Full-Width Primary Submit Button (high contrast in Light & Dark) */}
+        <button
+          type="submit"
+          disabled={items.length === 0 || pendingRequiredSteps > 0 || uploading}
+          className="flex min-h-[48px] h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] text-[14.5px] font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+        >
+          {uploading && <Loader2 className="h-4 w-4 animate-spin" />}
+          {isOnline ? 'Enviar' : 'Guardar para Sincronizar'}
+        </button>
       </form>
     </Modal>
   );

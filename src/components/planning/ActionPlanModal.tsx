@@ -3,6 +3,7 @@ import { Check, ShieldAlert, Sparkles } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../ui/Button';
 import { useStreStore } from '../../store/useStreStore';
+import { getMemberDisplayTitle } from '../../services/rolesService';
 import { aiService } from '../../services/aiService';
 import { AISuggestedTask, Objective, TaskPriority } from '../../types/stre';
 
@@ -19,6 +20,7 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
 }) => {
   const company = useStreStore((s) => s.company);
   const profiles = useStreStore((s) => s.profiles);
+  const companyRoles = useStreStore((s) => s.companyRoles);
   const departments = useStreStore((s) => s.departments);
   const aiConfig = useStreStore((s) => s.aiConfig);
   const insertAITasksForObjective = useStreStore((s) => s.insertAITasksForObjective);
@@ -87,7 +89,7 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
         navigateToDirectionForObjective(objective.id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al guardar tareas en PostgreSQL.');
+      setError(err instanceof Error ? err.message : 'Error al guardar las tareas.');
     } finally {
       setSaving(false);
     }
@@ -104,12 +106,12 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[4px] border border-[#303030] bg-[#1A1A1A] p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-3.5">
           <div className="min-w-0 flex-1">
-            <p className="text-[12.5px] font-medium text-[#F5F5F5]">
+            <p className="text-[12.5px] font-medium text-[#0F172A]">
               Contexto enviado al motor IA ({aiConfig.provider.toUpperCase()})
             </p>
-            <p className="mt-0.5 text-[11.5px] text-[#A0A0A0]">
+            <p className="mt-0.5 text-[11.5px] text-[#475569]">
               {profiles.length} puesto(s) reales y {departments.length} departamento(s) · Límite{' '}
               <span className="font-mono">{objective.deadline}</span>
             </p>
@@ -121,7 +123,7 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
         </div>
 
         {error && (
-          <div className="rounded-[4px] border border-[#4D2626] bg-[#1E1313] px-3.5 py-2.5 text-[12px] text-[#C75B5B]">
+          <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-[12px] text-[#DC2626]">
             {error}
           </div>
         )}
@@ -129,7 +131,7 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
         {tasks.length > 0 && (
           <div className="space-y-3">
             {rationale && (
-              <p className="text-[12px] text-[#A0A0A0] leading-relaxed">{rationale}</p>
+              <p className="text-[12px] text-[#475569] leading-relaxed">{rationale}</p>
             )}
 
             <div className="space-y-2">
@@ -138,10 +140,10 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
                 return (
                   <div
                     key={idx}
-                    className={`rounded-[4px] border p-3 transition-opacity ${
+                    className={`rounded-xl border p-3 transition-opacity ${
                       selected
-                        ? 'border-[#303030] bg-[#1A1A1A]'
-                        : 'border-[#242424] bg-[#141414] opacity-45'
+                        ? 'border-[#E2E8F0] bg-[#FFFFFF]'
+                        : 'border-[#E2E8F0] bg-[#FFFFFF] opacity-45'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -150,8 +152,8 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
                         onClick={() => toggleTask(idx)}
                         className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
                           selected
-                            ? 'border-[#FFFFFF] bg-[#FFFFFF] text-[#0A0A0A]'
-                            : 'border-[#484848] bg-[#0D0D0D]'
+                            ? 'border-[#2563EB] bg-[#2563EB] text-[#FFFFFF]'
+                            : 'border-[#484848] bg-[#F8FAFC]'
                         }`}
                       >
                         {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
@@ -163,16 +165,16 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
                             type="text"
                             value={task.title}
                             onChange={(e) => updateTask(idx, 'title', e.target.value)}
-                            className="flex-1 bg-transparent text-[12.5px] font-medium text-[#F5F5F5] focus:outline-none border-b border-transparent focus:border-[#484848]"
+                            className="flex-1 bg-transparent text-[12.5px] font-medium text-[#0F172A] focus:outline-none border-b border-transparent focus:border-[#484848]"
                           />
                           {task.requires_approval && (
-                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#C4934A]">
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#D97706]">
                               <ShieldAlert className="h-3 w-3" />
                               APROBACIÓN
                             </span>
                           )}
                         </div>
-                        <p className="text-[11.5px] text-[#A0A0A0]">{task.description}</p>
+                        <p className="text-[11.5px] text-[#475569]">{task.description}</p>
 
                         <div className="flex flex-wrap items-center gap-2 pt-1">
                           <select
@@ -190,7 +192,7 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
                             <option value="">Sin asignar</option>
                             {profiles.map((p) => (
                               <option key={p.id} value={p.id}>
-                                {p.full_name} ({p.job_title})
+                                {p.full_name} ({getMemberDisplayTitle(p, companyRoles)})
                               </option>
                             ))}
                           </select>
@@ -214,7 +216,7 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
                             className="ent-input h-7 w-auto font-mono text-[11px]"
                           />
 
-                          <label className="ml-auto inline-flex items-center gap-1.5 text-[11.5px] text-[#A0A0A0] cursor-pointer">
+                          <label className="ml-auto inline-flex items-center gap-1.5 text-[11.5px] text-[#475569] cursor-pointer">
                             <input
                               type="checkbox"
                               checked={task.requires_approval}
@@ -233,7 +235,7 @@ export const ActionPlanModal: React.FC<ActionPlanModalProps> = ({
               })}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-[#262626] pt-3.5">
+            <div className="flex items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
               <Button variant="tertiary" onClick={onClose}>
                 Cancelar
               </Button>

@@ -1,5 +1,13 @@
 import { getSupabaseClient } from './supabaseClient';
-import { AuditLog, Company, Department, UserProfile, UserRole } from '../types/stre';
+import {
+  AuditLog,
+  Company,
+  CompanyRole,
+  Department,
+  RolePermissions,
+  UserProfile,
+} from '../types/stre';
+import { isCompanyOwner } from './rolesService';
 
 export const DEFAULT_WORK_DAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie'];
 
@@ -26,24 +34,6 @@ export interface ShiftStatusInfo {
   dotColor: string;
 }
 
-export interface CreateTeamMemberInput {
-  full_name: string;
-  email: string;
-  employee_code: string;
-  job_title: string;
-  role: UserRole;
-  department_id: string | null;
-  reports_to: string | null;
-  phone: string;
-  document_id: string;
-  emergency_contact: string;
-  hire_date: string | null;
-  skills: string[];
-  work_days: string[];
-  shift_start: string;
-  shift_end: string;
-}
-
 function normalizeTimeHHMM(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
   const match = raw.trim().match(/^(\d{1,2}):(\d{2})/);
@@ -66,11 +56,12 @@ export function normalizeUserProfile(
     full_name: String(raw.full_name ?? 'Colaborador'),
     email: typeof raw.email === 'string' ? raw.email : '',
     employee_code: rawCode || fallbackCode,
-    job_title: String(raw.job_title ?? 'Colaborador'),
+    job_title: typeof raw.job_title === 'string' ? raw.job_title.trim() : '',
     role:
       raw.role === 'gerente' || raw.role === 'jefe' || raw.role === 'operario'
         ? raw.role
         : 'operario',
+    role_id: typeof raw.role_id === 'string' ? raw.role_id : null,
     reports_to: typeof raw.reports_to === 'string' ? raw.reports_to : null,
     responsibilities: Array.isArray(raw.responsibilities)
       ? raw.responsibilities.map((r) => String(r))
@@ -88,6 +79,7 @@ export function normalizeUserProfile(
         : DEFAULT_WORK_DAYS,
     shift_start: normalizeTimeHHMM(raw.shift_start, '08:00'),
     shift_end: normalizeTimeHHMM(raw.shift_end, '17:00'),
+    avatar_url: typeof raw.avatar_url === 'string' ? raw.avatar_url : '',
     is_active: raw.is_active !== false,
     created_at: String(raw.created_at ?? new Date().toISOString()),
   };
@@ -102,48 +94,52 @@ export function normalizeUserProfile(
  */
 export function canViewSensitiveDossier(
   viewer: UserProfile | null,
-  target: UserProfile
+  target: UserProfile,
+  perms?: RolePermissions,
+  _roles?: CompanyRole[],
+  company?: Pick<Company, 'owner_id'> | null
 ): boolean {
   if (!viewer) return false;
+  if (isCompanyOwner(viewer, company)) return true;
+  if (viewer.id === target.id) return true;
+
+  // Nadie fuera del creador ve o manipula ficha sensible confidencial del propietario si no tiene view_all_kpis
+  if (perms) {
+    if (isCompanyOwner(target, company)) {
+      return Boolean(perms.view_all_kpis && (perms.manage_team || perms.manage_roles));
+    }
+    if (perms.manage_roles || (perms.manage_team && perms.view_all_kpis)) return true;
+    if (perms.manage_team) {
+      if (viewer.department_id && target.department_id === viewer.department_id) return true;
+      if (target.reports_to === viewer.id) return true;
+    }
+    return false;
+  }
   if (viewer.role === 'gerente') return true;
   if (viewer.role === 'jefe') {
-    if (viewer.id === target.id) return true;
     if (viewer.department_id && target.department_id === viewer.department_id) return true;
     if (target.reports_to === viewer.id) return true;
   }
   return false;
 }
 
-/**
- * Permisos RBAC para editar Horario de Trabajo y Ficha de Referencia:
- * - Gerente: todos los miembros.
- * - Jefe: miembros de su department_id o subordinados directos.
- * - Operario: solo lectura.
- */
-export function canEditMemberSchedule(
-  viewer: UserProfile | null,
-  target: UserProfile
-): boolean {
-  return canViewSensitiveDossier(viewer, target);
-}
-
 export function sanitizeProfileForViewer(
   member: UserProfile,
-  viewer: UserProfile | null
+  viewer: UserProfile | null,
+  perms?: RolePermissions
 ): UserProfile {
   if (!viewer) return member;
-  if (canViewSensitiveDossier(viewer, member)) {
+  if (canViewSensitiveDossier(viewer, member, perms)) {
     return member;
   }
 
   const isSelf = viewer.id === member.id;
   return {
     ...member,
-    phone: '',
-    emergency_contact: '',
-    document_id: '',
+    phone: isSelf ? member.phone : '',
+    emergency_contact: isSelf ? member.emergency_contact : '',
+    document_id: isSelf ? member.document_id : '',
     manager_notes: '',
-    // Operario solo consulta su propio horario en modo lectura
     work_days: isSelf ? member.work_days : DEFAULT_WORK_DAYS,
     shift_start: isSelf ? member.shift_start : '08:00',
     shift_end: isSelf ? member.shift_end : '17:00',
@@ -263,7 +259,11 @@ export const teamService = {
       .eq('id', companyId)
       .single();
     if (error) throw new Error(error.message);
-    return data as Company;
+    const raw = data as Record<string, unknown>;
+    return {
+      ...(raw as unknown as Company),
+      owner_id: typeof raw.owner_id === 'string' ? raw.owner_id : null,
+    };
   },
 
   async updateCompany(
@@ -280,14 +280,23 @@ export const teamService = {
       .single();
     if (error) throw new Error(error.message);
 
+    const auditLabel =
+      patch.name !== undefined || patch.sector !== undefined
+        ? 'Actualización de datos institucionales'
+        : 'Actualización de Visión corporativa';
+
     await this.logAudit(
       companyId,
       userId,
-      'Actualización de Visión corporativa',
+      auditLabel,
       'company',
       companyId
     );
-    return data as Company;
+    const raw = data as Record<string, unknown>;
+    return {
+      ...(raw as unknown as Company),
+      owner_id: typeof raw.owner_id === 'string' ? raw.owner_id : null,
+    };
   },
 
   async listDepartments(companyId: string): Promise<Department[]> {
@@ -382,7 +391,8 @@ export const teamService = {
    */
   async getTeamMembers(
     companyId: string,
-    viewer: UserProfile | null = null
+    viewer: UserProfile | null = null,
+    perms?: RolePermissions
   ): Promise<UserProfile[]> {
     const supabase = getSupabaseClient();
     const { data, error } = await supabase
@@ -396,64 +406,15 @@ export const teamService = {
       normalizeUserProfile(row, idx + 1)
     );
     if (!viewer) return normalized;
-    return normalized.map((member) => sanitizeProfileForViewer(member, viewer));
+    return normalized.map((member) => sanitizeProfileForViewer(member, viewer, perms));
   },
 
   async listProfiles(
     companyId: string,
-    viewer: UserProfile | null = null
+    viewer: UserProfile | null = null,
+    perms?: RolePermissions
   ): Promise<UserProfile[]> {
-    return this.getTeamMembers(companyId, viewer);
-  },
-
-  /**
-   * Registra un nuevo colaborador en la empresa (exclusivo para Gerencia) con su
-   * ficha inicial y horario laboral.
-   */
-  async createTeamMember(
-    companyId: string,
-    actor: UserProfile,
-    payload: CreateTeamMemberInput
-  ): Promise<UserProfile> {
-    if (actor.role !== 'gerente') {
-      throw new Error('Solo la Gerencia puede registrar nuevos miembros en el equipo.');
-    }
-
-    const supabase = getSupabaseClient();
-    const { data, error } = await supabase
-      .from('profiles')
-      .insert({
-        company_id: companyId,
-        department_id: payload.department_id,
-        full_name: payload.full_name.trim(),
-        email: payload.email.trim(),
-        employee_code: payload.employee_code.trim(),
-        job_title: payload.job_title.trim(),
-        role: payload.role,
-        reports_to: payload.reports_to,
-        phone: payload.phone.trim(),
-        document_id: payload.document_id.trim(),
-        emergency_contact: payload.emergency_contact.trim(),
-        hire_date: payload.hire_date || new Date().toISOString().slice(0, 10),
-        skills: payload.skills,
-        work_days: payload.work_days.length > 0 ? payload.work_days : DEFAULT_WORK_DAYS,
-        shift_start: normalizeTimeHHMM(payload.shift_start, '08:00'),
-        shift_end: normalizeTimeHHMM(payload.shift_end, '17:00'),
-        is_active: true,
-      })
-      .select('*')
-      .single();
-
-    if (error) throw new Error(error.message);
-    const created = normalizeUserProfile(data as Record<string, unknown>);
-    await this.logAudit(
-      companyId,
-      actor.id,
-      `Nuevo miembro registrado: ${created.full_name} (${created.employee_code})`,
-      'profile',
-      created.id
-    );
-    return created;
+    return this.getTeamMembers(companyId, viewer, perms);
   },
 
   /**
@@ -471,6 +432,7 @@ export const teamService = {
         | 'employee_code'
         | 'job_title'
         | 'role'
+        | 'role_id'
         | 'department_id'
         | 'reports_to'
         | 'responsibilities'
@@ -480,13 +442,33 @@ export const teamService = {
         | 'hire_date'
         | 'skills'
         | 'manager_notes'
+        | 'work_days'
+        | 'shift_start'
+        | 'shift_end'
       >
-    >
+    >,
+    perms?: RolePermissions
   ): Promise<UserProfile> {
+    const payload: Record<string, unknown> = { ...data };
+    if (typeof data.job_title === 'string') {
+      payload.job_title = data.job_title.trim();
+    }
+    if (Array.isArray(data.responsibilities)) {
+      payload.responsibilities = data.responsibilities
+        .map((r) => r.trim())
+        .filter(Boolean);
+    }
+    if (typeof data.shift_start === 'string') {
+      payload.shift_start = normalizeTimeHHMM(data.shift_start, '08:00');
+    }
+    if (typeof data.shift_end === 'string') {
+      payload.shift_end = normalizeTimeHHMM(data.shift_end, '17:00');
+    }
+
     const supabase = getSupabaseClient();
     const { data: updatedRaw, error } = await supabase
       .from('profiles')
-      .update(data)
+      .update(payload)
       .eq('id', userId)
       .eq('company_id', companyId)
       .select('*')
@@ -501,7 +483,7 @@ export const teamService = {
       'profile',
       updated.id
     );
-    return sanitizeProfileForViewer(updated, actor);
+    return sanitizeProfileForViewer(updated, actor, perms);
   },
 
   /**
@@ -511,9 +493,11 @@ export const teamService = {
     companyId: string,
     actor: UserProfile,
     userId: string,
-    schedule: { work_days: string[]; shift_start: string; shift_end: string }
+    schedule: { work_days: string[]; shift_start: string; shift_end: string },
+    perms?: RolePermissions
   ): Promise<UserProfile> {
-    if (actor.role === 'operario') {
+    const allowed = perms ? perms.manage_team || perms.manage_roles : actor.role !== 'operario';
+    if (!allowed) {
       throw new Error('No tienes permiso para modificar horarios de trabajo.');
     }
 
@@ -539,20 +523,24 @@ export const teamService = {
       'profile',
       updated.id
     );
-    return sanitizeProfileForViewer(updated, actor);
+    return sanitizeProfileForViewer(updated, actor, perms);
   },
 
   /**
-   * Activa o suspende el acceso de un miembro (exclusivo para Gerencia).
+   * Activa o suspende el acceso de un miembro.
    */
   async toggleMemberStatus(
     companyId: string,
     actor: UserProfile,
     userId: string,
-    isActive: boolean
+    isActive: boolean,
+    perms?: RolePermissions
   ): Promise<UserProfile> {
-    if (actor.role !== 'gerente') {
-      throw new Error('Solo la Gerencia puede activar o suspender cuentas de usuario.');
+    const allowed = perms
+      ? perms.manage_team || perms.manage_roles || perms.assign_roles
+      : actor.role === 'gerente';
+    if (!allowed) {
+      throw new Error('No tienes permiso para activar o suspender cuentas de usuario.');
     }
 
     const supabase = getSupabaseClient();
@@ -624,7 +612,84 @@ export const teamService = {
     );
   },
 
-  async listAuditLogs(companyId: string, limit = 80): Promise<AuditLog[]> {
+  /**
+   * Actualiza exclusivamente los campos personales editables por el propio usuario.
+   */
+  async updateOwnProfile(
+    userId: string,
+    data: Partial<
+      Pick<
+        UserProfile,
+        'full_name' | 'phone' | 'emergency_contact' | 'document_id' | 'skills' | 'avatar_url'
+      >
+    >
+  ): Promise<UserProfile> {
+    const payload: Record<string, unknown> = {};
+    if (typeof data.full_name === 'string') payload.full_name = data.full_name.trim();
+    if (typeof data.phone === 'string') payload.phone = data.phone.trim();
+    if (typeof data.emergency_contact === 'string') {
+      payload.emergency_contact = data.emergency_contact.trim();
+    }
+    if (typeof data.document_id === 'string') payload.document_id = data.document_id.trim();
+    if (Array.isArray(data.skills)) payload.skills = data.skills;
+    if (typeof data.avatar_url === 'string') payload.avatar_url = data.avatar_url.trim();
+
+    const supabase = getSupabaseClient();
+    const { data: updatedRaw, error } = await supabase
+      .from('profiles')
+      .update(payload)
+      .eq('id', userId)
+      .select('*')
+      .single();
+
+    if (error) throw new Error(error.message);
+    return normalizeUserProfile(updatedRaw as Record<string, unknown>);
+  },
+
+  /**
+   * Sube la foto de perfil al bucket 'avatars' de Supabase Storage y guarda avatar_url.
+   */
+  async uploadAvatar(userId: string, file: File): Promise<UserProfile> {
+    const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    if (!allowed.includes(file.type)) {
+      throw new Error('Formato de avatar no compatible. Usa PNG, JPG, WEBP o GIF.');
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error('La imagen de avatar supera el límite permitido de 5 MB.');
+    }
+
+    const rawExt = file.name.split('.').pop()?.toLowerCase() || '';
+    const ext =
+      rawExt === 'png' || rawExt === 'jpg' || rawExt === 'jpeg' || rawExt === 'webp' || rawExt === 'gif'
+        ? rawExt
+        : 'png';
+    const path = `${userId}/avatar-${Date.now()}.${ext}`;
+
+    const supabase = getSupabaseClient();
+    const { error: uploadError } = await supabase.storage
+      .from('avatars')
+      .upload(path, file, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType: file.type || 'image/png',
+      });
+
+    if (uploadError) throw new Error(uploadError.message);
+
+    const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(path);
+    return this.updateOwnProfile(userId, { avatar_url: urlData.publicUrl });
+  },
+
+  /**
+   * Ejecuta la desvinculación voluntaria de la empresa actual mediante RPC segura.
+   */
+  async leaveCompany(): Promise<void> {
+    const supabase = getSupabaseClient();
+    const { error } = await supabase.rpc('leave_company');
+    if (error) throw new Error(error.message);
+  },
+
+  async listAuditLogs(companyId: string, limit = 200): Promise<AuditLog[]> {
     const supabase = getSupabaseClient();
     const { data, error } = await supabase
       .from('audit_logs')

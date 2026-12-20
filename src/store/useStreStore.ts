@@ -6,22 +6,28 @@ import {
   AIControlDiagnosis,
   AISuggestedTask,
   AuditLog,
+  AttendanceLog,
   ChatChannel,
   ChatChannelMember,
+  ChatChannelType,
   ChatMessage,
   CommentType,
   Company,
+  CompanyRole,
   ControlSection,
   Department,
   MetricUnit,
   Objective,
   ObjectiveStatus,
   OrgSection,
+  RolePermissions,
   StreView,
   Task,
+  TaskChecklistItem,
   TaskComment,
   TaskEvidence,
   TaskPriority,
+  TaskRecurrence,
   TaskStatus,
   ToastMessage,
   UserProfile,
@@ -32,7 +38,6 @@ import {
 } from '../services/supabaseClient';
 import { authService } from '../services/authService';
 import {
-  CreateTeamMemberInput,
   getDirectSupervisor,
   teamService,
 } from '../services/teamService';
@@ -42,14 +47,46 @@ import {
   deriveObjectivesWithLiveRisk,
   objectivesService,
 } from '../services/objectivesService';
-import { tasksService } from '../services/tasksService';
+import {
+  canUserApproveTask,
+  canUserManageTask,
+  normalizeTaskRow,
+  tasksService,
+} from '../services/tasksService';
 import { evidenceService } from '../services/evidenceService';
-import { chatService } from '../services/chatService';
+import {
+  canManageAnnouncementPosters,
+  canUserPostInChannel,
+  chatService,
+} from '../services/chatService';
 import {
   aiService,
   getAIConfig,
   saveRuntimeAIConfig,
 } from '../services/aiService';
+import { attendanceService, getOpenShiftToday } from '../services/attendanceService';
+import {
+  canManageRole,
+  canManageTargetMember,
+  canReorderRole,
+  canToggleRolePermission,
+  DEFAULT_ROLE_PERMISSIONS,
+  getAssignableRolesForActor,
+  getLowerRankedRoles,
+  getRoleRankOrder,
+  isCompanyOwner,
+  PERMISSION_KEYS,
+  resolveUserPermissions,
+  rolesService,
+  sortCompanyRolesByRank,
+} from '../services/rolesService';
+import {
+  enqueueOfflineAction,
+  getPendingOfflineCount,
+  isNetworkOfflineError,
+  listPendingOfflineActions,
+  removeOfflineAction,
+} from '../services/offlineQueueService';
 
 export type AuthStatus =
   | 'loading'
@@ -78,15 +115,18 @@ interface StreStore {
   // Real PostgreSQL Workspace Entities
   company: Company | null;
   departments: Department[];
+  companyRoles: CompanyRole[];
   profiles: UserProfile[];
   objectives: Objective[];
   tasks: Task[];
+  taskChecklists: TaskChecklistItem[];
   taskEvidences: TaskEvidence[];
   taskComments: TaskComment[];
   chatChannels: ChatChannel[];
   chatMembers: ChatChannelMember[];
   chatMessages: ChatMessage[];
   auditLogs: AuditLog[];
+  attendanceLogs: AttendanceLog[];
 
   // UI Navigation State
   activeView: StreView;
@@ -107,6 +147,16 @@ interface StreStore {
 
   // AI Config (env or user override)
   aiConfig: AIConfig;
+
+  // User Preferences (Theme & Notifications)
+  themeMode: 'light' | 'dark';
+  notificationsEnabled: boolean;
+
+  // Offline Queue & Global Command Palette (Ctrl + K)
+  isOnline: boolean;
+  pendingOfflineCount: number;
+  syncingOffline: boolean;
+  commandPaletteOpen: boolean;
 
   // Ephemeral feedback
   toasts: ToastMessage[];
@@ -131,15 +181,47 @@ interface StreStore {
   clearObjectiveFilter: () => void;
   setControlSection: (section: ControlSection) => void;
   setAIConfig: (patch: Partial<AIConfig>) => void;
+  setThemeMode: (mode: 'light' | 'dark') => void;
+  setNotificationsEnabled: (enabled: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setOnlineStatus: (online: boolean) => void;
+  refreshOfflineCount: () => Promise<void>;
+  syncOfflineQueue: () => Promise<void>;
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
 
   // Company & Structure Actions (Supabase PostgreSQL)
   updateMissionVision: (mission: string, vision: string) => Promise<void>;
+  updateCompanyProfile: (patch: {
+    name: string;
+    sector: string;
+    mission: string;
+    vision: string;
+  }) => Promise<void>;
   createDepartment: (name: string, description: string) => Promise<void>;
   updateDepartment: (id: string, patch: { name?: string; description?: string }) => Promise<void>;
   deleteDepartment: (dept: Department) => Promise<void>;
-  createTeamMember: (payload: CreateTeamMemberInput) => Promise<UserProfile>;
+  createCompanyRole: (payload: {
+    name: string;
+    hierarchy_level: number;
+    rank_order?: number;
+    manageable_role_ids?: string[];
+    insertIndex?: number;
+    permissions?: Partial<RolePermissions>;
+  }) => Promise<CompanyRole>;
+  updateCompanyRole: (
+    roleId: string,
+    patch: {
+      name?: string;
+      hierarchy_level?: number;
+      rank_order?: number;
+      manageable_role_ids?: string[];
+      permissions?: RolePermissions;
+    }
+  ) => Promise<void>;
+  moveCompanyRoleRank: (roleId: string, direction: 'up' | 'down') => Promise<void>;
+  deleteCompanyRole: (role: CompanyRole) => Promise<void>;
+  deleteCompany: (companyId: string) => Promise<void>;
   updateMemberProfile: (userId: string, data: Partial<UserProfile>) => Promise<void>;
   updateMemberSchedule: (
     userId: string,
@@ -150,6 +232,14 @@ interface StreStore {
     profileId: string,
     patch: Partial<UserProfile>
   ) => Promise<void>;
+  updateOwnProfile: (
+    data: Partial<
+      Pick<UserProfile, 'full_name' | 'phone' | 'emergency_contact' | 'document_id' | 'skills' | 'avatar_url'>
+    >
+  ) => Promise<void>;
+  uploadOwnAvatar: (file: File) => Promise<void>;
+  updateOwnPassword: (newPassword: string) => Promise<void>;
+  leaveCompany: () => Promise<void>;
   deleteProfile: (profile: UserProfile) => Promise<void>;
 
   // Objectives Actions (Supabase PostgreSQL)
@@ -193,6 +283,10 @@ interface StreStore {
     priority: TaskPriority;
     requires_approval?: boolean;
     due_date: string;
+    due_time?: string | null;
+    recurrence_rule?: TaskRecurrence;
+    sla_hours?: number;
+    checklistItems?: { title: string; is_required: boolean }[];
   }) => Promise<void>;
   transitionTaskStatus: (taskId: string, nextStatus: TaskStatus) => Promise<void>;
   submitTaskWithEvidence: (taskId: string, files: File[], note: string) => Promise<void>;
@@ -201,10 +295,19 @@ interface StreStore {
     assignedTo: string | null,
     departmentId: string | null
   ) => Promise<void>;
+  reassignPendingTasks: (fromUserId: string, toUserId: string) => Promise<number>;
   approveTask: (taskId: string) => Promise<void>;
   rejectTask: (taskId: string, reason: string) => Promise<void>;
   deleteTask: (task: Task) => Promise<void>;
   addTaskComment: (taskId: string, type: CommentType, content: string) => Promise<void>;
+  addChecklistItem: (taskId: string, title: string, isRequired?: boolean) => Promise<void>;
+  toggleChecklistItem: (itemId: string, isCompleted: boolean) => Promise<void>;
+  deleteChecklistItem: (itemId: string) => Promise<void>;
+
+  // Shift Attendance Actions (Check-in / Check-out)
+  checkInShift: (notes?: string) => Promise<void>;
+  checkOutShift: (notes?: string) => Promise<void>;
+  closeMemberShift: (logId: string) => Promise<void>;
 
   // Chat Actions (Supabase Realtime)
   selectChannel: (channelId: string) => void;
@@ -213,11 +316,19 @@ interface StreStore {
     description: string;
     department_id: string | null;
     memberIds: string[];
+    channel_type?: ChatChannelType;
+    allowed_posters?: string[];
   }) => Promise<ChatChannel | null>;
   updateChatChannel: (
     channelId: string,
-    patch: { name?: string; description?: string }
+    patch: {
+      name?: string;
+      description?: string;
+      channel_type?: ChatChannelType;
+      allowed_posters?: string[];
+    }
   ) => Promise<void>;
+  toggleChannelPoster: (channelId: string, userId: string) => Promise<void>;
   deleteChatChannel: (channel: ChatChannel) => Promise<void>;
   addChatMember: (channelId: string, userId: string) => Promise<void>;
   removeChatMember: (channelId: string, userId: string) => Promise<void>;
@@ -247,6 +358,20 @@ function teardownRealtime() {
   }
 }
 
+function getInitialThemeMode(): 'light' | 'dark' {
+  if (typeof window === 'undefined') return 'light';
+  const stored = window.localStorage.getItem('stre_theme_mode');
+  const mode = stored === 'dark' ? 'dark' : 'light';
+  document.documentElement.classList.toggle('theme-dark', mode === 'dark');
+  return mode;
+}
+
+function getInitialNotificationsEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  const stored = window.localStorage.getItem('stre_notifications_enabled');
+  return stored === null ? true : stored === 'true';
+}
+
 export const useStreStore = create<StreStore>((set, get) => ({
   authStatus: 'loading',
   userId: null,
@@ -258,15 +383,18 @@ export const useStreStore = create<StreStore>((set, get) => ({
 
   company: null,
   departments: [],
+  companyRoles: [],
   profiles: [],
   objectives: [],
   tasks: [],
+  taskChecklists: [],
   taskEvidences: [],
   taskComments: [],
   chatChannels: [],
   chatMembers: [],
   chatMessages: [],
   auditLogs: [],
+  attendanceLogs: [],
 
   activeView: 'inicio',
   sidebarCollapsed: false,
@@ -284,6 +412,12 @@ export const useStreStore = create<StreStore>((set, get) => ({
   unreadByChannel: {},
 
   aiConfig: getAIConfig(),
+  themeMode: getInitialThemeMode(),
+  notificationsEnabled: getInitialNotificationsEnabled(),
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  pendingOfflineCount: 0,
+  syncingOffline: false,
+  commandPaletteOpen: false,
   toasts: [],
 
   pushToast: (toast) => {
@@ -330,12 +464,134 @@ export const useStreStore = create<StreStore>((set, get) => ({
   setFocusedTaskId: (focusedTaskId) => set({ focusedTaskId }),
   openEvidenceModal: (evidenceModalTaskId) => set({ evidenceModalTaskId }),
   clearObjectiveFilter: () => set({ selectedObjectiveFilter: null }),
-  setControlSection: (controlSection) => set({ controlSection }),
+  setControlSection: (controlSection) => {
+    if (controlSection === 'dashboard') {
+      set({ controlSection: 'dashboard' });
+      return;
+    }
+    const { currentProfile, companyRoles, company } = get();
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    set({ controlSection: perms.view_activity ? controlSection : 'dashboard' });
+  },
 
   setAIConfig: (patch) => {
     const merged = { ...get().aiConfig, ...patch };
     saveRuntimeAIConfig(merged);
     set({ aiConfig: merged });
+  },
+
+  setThemeMode: (themeMode) => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('stre_theme_mode', themeMode);
+      document.documentElement.classList.toggle('theme-dark', themeMode === 'dark');
+    }
+    set({ themeMode });
+  },
+
+  setNotificationsEnabled: (notificationsEnabled) => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('stre_notifications_enabled', String(notificationsEnabled));
+    }
+    set({ notificationsEnabled });
+  },
+
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  setOnlineStatus: (isOnline) => set({ isOnline }),
+  refreshOfflineCount: async () => {
+    const pendingOfflineCount = await getPendingOfflineCount();
+    set({ pendingOfflineCount });
+  },
+
+  syncOfflineQueue: async () => {
+    const { currentProfile, syncingOffline, tasks, profiles, attendanceLogs } = get();
+    if (!currentProfile || syncingOffline) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const pending = await listPendingOfflineActions();
+    if (pending.length === 0) {
+      set({ pendingOfflineCount: 0 });
+      return;
+    }
+
+    set({ syncingOffline: true });
+    let syncedCount = 0;
+
+    try {
+      let currentAttendance = attendanceLogs;
+
+      for (const item of pending) {
+        try {
+          if (item.type === 'submit_evidence') {
+            const targetTask = tasks.find((t) => t.id === item.taskId);
+            if (!targetTask) {
+              await removeOfflineAction(item.id);
+              continue;
+            }
+            const files = item.files.map(
+              (f) => new File([f.blob], f.name, { type: f.type || 'image/png' })
+            );
+            await tasksService.submitTaskWithEvidence(
+              currentProfile,
+              targetTask,
+              files,
+              item.note,
+              profiles
+            );
+          } else if (item.type === 'add_comment') {
+            await tasksService.addTaskComment(
+              item.taskId,
+              item.authorId,
+              item.commentType,
+              item.content
+            );
+          } else if (item.type === 'check_in') {
+            const created = await attendanceService.checkIn(
+              item.companyId,
+              currentProfile,
+              item.notes,
+              item.timestampIso
+            );
+            currentAttendance = [created, ...currentAttendance];
+          } else if (item.type === 'check_out') {
+            const openShift =
+              currentAttendance.find((l) => l.id === item.logId) ??
+              getOpenShiftToday(currentAttendance, currentProfile.id);
+            if (openShift) {
+              await attendanceService.checkOut(
+                item.companyId,
+                currentProfile,
+                openShift,
+                item.notes,
+                item.timestampIso
+              );
+            }
+          }
+
+          await removeOfflineAction(item.id);
+          syncedCount += 1;
+        } catch (err) {
+          if (isNetworkOfflineError(err)) {
+            break;
+          }
+          // Unrecoverable error (e.g. deleted task): discard stuck item so queue proceeds
+          await removeOfflineAction(item.id);
+        }
+      }
+
+      const remaining = await getPendingOfflineCount();
+      set({ pendingOfflineCount: remaining });
+
+      if (syncedCount > 0) {
+        await get().refreshWorkspaceData();
+        get().pushToast({
+          title: `Sincronización completada (${syncedCount})`,
+          description: 'Las entregas y registros guardados sin conexión ya están en Supabase.',
+          tone: 'ok',
+        });
+      }
+    } finally {
+      set({ syncingOffline: false });
+    }
   },
 
   initializeAuth: async () => {
@@ -381,15 +637,18 @@ export const useStreStore = create<StreStore>((set, get) => ({
         currentProfile: null,
         company: null,
         departments: [],
+        companyRoles: [],
         profiles: [],
         objectives: [],
         tasks: [],
+        taskChecklists: [],
         taskEvidences: [],
         taskComments: [],
         chatChannels: [],
         chatMembers: [],
         chatMessages: [],
         auditLogs: [],
+        attendanceLogs: [],
         activeChannelId: null,
         unreadByChannel: {},
         lastDiagnosis: null,
@@ -404,11 +663,28 @@ export const useStreStore = create<StreStore>((set, get) => ({
 
     try {
       const profile = await authService.fetchProfileByUserId(uid);
-      if (!profile) {
+      if (!profile || !profile.company_id) {
         teardownRealtime();
         set({
           authStatus: 'needs_onboarding',
           currentProfile: null,
+          company: null,
+          departments: [],
+          companyRoles: [],
+          profiles: [],
+          objectives: [],
+          tasks: [],
+          taskChecklists: [],
+          taskEvidences: [],
+          taskComments: [],
+          chatChannels: [],
+          chatMembers: [],
+          chatMessages: [],
+          auditLogs: [],
+          attendanceLogs: [],
+          activeChannelId: null,
+          unreadByChannel: {},
+          lastDiagnosis: null,
           realtimeConnected: false,
         });
         return;
@@ -443,11 +719,37 @@ export const useStreStore = create<StreStore>((set, get) => ({
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'companies', filter: `id=eq.${profile.company_id}` },
-          scheduleRefresh
+          (payload) => {
+            if (payload.eventType === 'UPDATE' && payload.new) {
+              const raw = payload.new as Record<string, unknown>;
+              set((s) =>
+                s.company
+                  ? {
+                      company: {
+                        ...s.company,
+                        ...(raw as unknown as Partial<Company>),
+                        owner_id:
+                          typeof raw.owner_id === 'string'
+                            ? raw.owner_id
+                            : raw.owner_id === null
+                              ? null
+                              : s.company.owner_id,
+                      },
+                    }
+                  : s
+              );
+            }
+            scheduleRefresh();
+          }
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'departments', filter: `company_id=eq.${profile.company_id}` },
+          scheduleRefresh
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'company_roles', filter: `company_id=eq.${profile.company_id}` },
           scheduleRefresh
         )
         .on(
@@ -458,11 +760,88 @@ export const useStreStore = create<StreStore>((set, get) => ({
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'objectives', filter: `company_id=eq.${profile.company_id}` },
-          scheduleRefresh
+          (payload) => {
+            if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+              const raw = payload.new as Record<string, unknown>;
+              const normalizedObj: Objective = {
+                ...(raw as unknown as Objective),
+                target_value: Number(raw.target_value ?? 100),
+                current_value: Number(raw.current_value ?? 0),
+              };
+              set((s) => {
+                const exists = s.objectives.some((o) => o.id === normalizedObj.id);
+                const nextRaw = exists
+                  ? s.objectives.map((o) => (o.id === normalizedObj.id ? normalizedObj : o))
+                  : [...s.objectives, normalizedObj];
+                return {
+                  objectives: deriveObjectivesWithLiveRisk(nextRaw, s.tasks, s.taskComments),
+                };
+              });
+            }
+            scheduleRefresh();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: 'DELETE', schema: 'public', table: 'objectives' },
+          (payload) => {
+            const oldRec = payload.old as Record<string, unknown> | undefined;
+            const deletedId = typeof oldRec?.id === 'string' ? oldRec.id : null;
+            if (!deletedId || !get().objectives.some((o) => o.id === deletedId)) return;
+            set((s) => ({
+              objectives: s.objectives.filter((o) => o.id !== deletedId),
+            }));
+            scheduleRefresh();
+          }
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'tasks', filter: `company_id=eq.${profile.company_id}` },
+          (payload) => {
+            if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+              const incomingTask = normalizeTaskRow(payload.new as Record<string, unknown>);
+              set((s) => {
+                const exists = s.tasks.some((t) => t.id === incomingTask.id);
+                const nextTasks = exists
+                  ? s.tasks.map((t) => (t.id === incomingTask.id ? incomingTask : t))
+                  : [incomingTask, ...s.tasks];
+                return {
+                  tasks: nextTasks,
+                  objectives: deriveObjectivesWithLiveRisk(
+                    s.objectives,
+                    nextTasks,
+                    s.taskComments
+                  ),
+                };
+              });
+            }
+            scheduleRefresh();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: 'DELETE', schema: 'public', table: 'tasks' },
+          (payload) => {
+            const oldRec = payload.old as Record<string, unknown> | undefined;
+            const deletedId = typeof oldRec?.id === 'string' ? oldRec.id : null;
+            if (!deletedId || !get().tasks.some((t) => t.id === deletedId)) return;
+            set((s) => {
+              const nextTasks = s.tasks.filter((t) => t.id !== deletedId);
+              return {
+                tasks: nextTasks,
+                objectives: deriveObjectivesWithLiveRisk(
+                  s.objectives,
+                  nextTasks,
+                  s.taskComments
+                ),
+              };
+            });
+            scheduleRefresh();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'task_checklists' },
           scheduleRefresh
         )
         .on(
@@ -518,7 +897,31 @@ export const useStreStore = create<StreStore>((set, get) => ({
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'audit_logs', filter: `company_id=eq.${profile.company_id}` },
-          scheduleRefresh
+          () => {
+            const state = get();
+            const perms = resolveUserPermissions(state.currentProfile, state.companyRoles, state.company);
+            if (perms.view_activity) {
+              scheduleRefresh();
+            }
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'attendance_logs', filter: `company_id=eq.${profile.company_id}` },
+          (payload) => {
+            if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+              const incoming = payload.new as AttendanceLog;
+              set((s) => {
+                const exists = s.attendanceLogs.some((l) => l.id === incoming.id);
+                return {
+                  attendanceLogs: exists
+                    ? s.attendanceLogs.map((l) => (l.id === incoming.id ? incoming : l))
+                    : [incoming, ...s.attendanceLogs],
+                };
+              });
+            }
+            scheduleRefresh();
+          }
         )
         .subscribe((status) => {
           const isSub = status === 'SUBSCRIBED';
@@ -544,25 +947,36 @@ export const useStreStore = create<StreStore>((set, get) => ({
 
   refreshWorkspaceData: async () => {
     const profile = get().currentProfile;
-    if (!profile) return;
+    if (!profile || !profile.company_id) return;
 
     set({ loadingData: true });
     try {
       const companyId = profile.company_id;
-      const [company, departments, profiles, rawObjectives, tasks, auditLogs] = await Promise.all([
+      const [company, departments, companyRoles] = await Promise.all([
         teamService.getCompany(companyId),
         teamService.listDepartments(companyId),
-        teamService.getTeamMembers(companyId, profile),
-        objectivesService.listObjectives(companyId),
-        tasksService.listTasks(companyId),
-        teamService.listAuditLogs(companyId),
+        rolesService.listCompanyRoles(companyId).catch(() => [] as CompanyRole[]),
       ]);
+
+      const currentPerms = resolveUserPermissions(profile, companyRoles, company);
+
+      const [profiles, rawObjectives, tasks, auditLogs, attendanceLogs] =
+        await Promise.all([
+          teamService.getTeamMembers(companyId, profile, currentPerms),
+          objectivesService.listObjectives(companyId),
+          tasksService.listTasks(companyId),
+          currentPerms.view_activity
+            ? teamService.listAuditLogs(companyId).catch(() => [] as AuditLog[])
+            : Promise.resolve([] as AuditLog[]),
+          attendanceService.listAttendanceLogs(companyId).catch(() => [] as AttendanceLog[]),
+        ]);
 
       const taskIds = tasks.map((t) => t.id);
 
-      const [taskComments, taskEvidences, chatChannels] = await Promise.all([
+      const [taskComments, taskEvidences, taskChecklists, chatChannels] = await Promise.all([
         tasksService.listCompanyComments(taskIds),
         evidenceService.listCompanyEvidences(taskIds).catch(() => [] as TaskEvidence[]),
+        tasksService.listCompanyChecklists(taskIds).catch(() => [] as TaskChecklistItem[]),
         chatService.listChannels(companyId).catch(() => [] as ChatChannel[]),
       ]);
 
@@ -574,29 +988,79 @@ export const useStreStore = create<StreStore>((set, get) => ({
 
       const objectives = deriveObjectivesWithLiveRisk(rawObjectives, tasks, taskComments);
       const refreshedMe = profiles.find((p) => p.id === profile.id) ?? profile;
+      const refreshedPerms = resolveUserPermissions(refreshedMe, companyRoles, company);
+      const syncedAttendanceLogs = await attendanceService
+        .autoCloseStaleShifts(companyId, attendanceLogs, profiles, refreshedMe, refreshedPerms)
+        .catch(() => attendanceLogs);
+      const nextAuditLogs = !refreshedPerms.view_activity
+        ? []
+        : currentPerms.view_activity
+          ? auditLogs
+          : await teamService.listAuditLogs(companyId).catch(() => [] as AuditLog[]);
       const currentActiveChannel = get().activeChannelId;
       const nextActiveChannel =
         currentActiveChannel && chatChannels.some((c) => c.id === currentActiveChannel)
           ? currentActiveChannel
           : chatChannels[0]?.id ?? null;
 
-      set({
+      set((s) => ({
         company,
         departments,
+        companyRoles: sortCompanyRolesByRank(companyRoles),
         profiles,
         currentProfile: refreshedMe,
         objectives,
         tasks,
+        taskChecklists,
         taskEvidences,
         taskComments,
         chatChannels,
         chatMembers,
         chatMessages,
         activeChannelId: nextActiveChannel,
-        auditLogs,
+        auditLogs: nextAuditLogs,
+        controlSection:
+          !refreshedPerms.view_activity && s.controlSection !== 'dashboard'
+            ? 'dashboard'
+            : s.controlSection,
+        attendanceLogs: syncedAttendanceLogs,
         loadingData: false,
-      });
+      }));
     } catch (err) {
+      // Verifica si la empresa fue eliminada por su creador mientras la sesión estaba abierta
+      try {
+        const fresh = await authService.fetchProfileByUserId(profile.id);
+        if (!fresh || !fresh.company_id) {
+          teardownRealtime();
+          set({
+            authStatus: 'needs_onboarding',
+            currentProfile: null,
+            company: null,
+            departments: [],
+            companyRoles: [],
+            profiles: [],
+            objectives: [],
+            tasks: [],
+            taskChecklists: [],
+            taskEvidences: [],
+            taskComments: [],
+            chatChannels: [],
+            chatMembers: [],
+            chatMessages: [],
+            auditLogs: [],
+            attendanceLogs: [],
+            activeChannelId: null,
+            unreadByChannel: {},
+            lastDiagnosis: null,
+            realtimeConnected: false,
+            activeView: 'inicio',
+            loadingData: false,
+          });
+          return;
+        }
+      } catch {
+        // Ignora fallo secundario y reporta el error original
+      }
       set({ loadingData: false });
       get().pushToast({
         title: 'Error al sincronizar datos',
@@ -613,12 +1077,13 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   updateMissionVision: async (mission, vision) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return;
-    if (currentProfile.role !== 'gerente') {
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!perms.manage_company) {
       get().pushToast({
         title: 'Acceso restringido',
-        description: 'Solo la Gerencia puede editar la Visión de la empresa.',
+        description: 'No cuentas con permiso para editar la Visión de la empresa.',
         tone: 'danger',
       });
       return;
@@ -635,9 +1100,41 @@ export const useStreStore = create<StreStore>((set, get) => ({
     });
   },
 
+  updateCompanyProfile: async ({ name, sector, mission, vision }) => {
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!perms.manage_company) {
+      get().pushToast({
+        title: 'Acceso restringido',
+        description: 'No cuentas con permiso para editar los datos institucionales.',
+        tone: 'danger',
+      });
+      throw new Error('No cuentas con permiso para editar los datos institucionales.');
+    }
+    const cleanName = name.trim();
+    if (!cleanName) {
+      throw new Error('El nombre de la empresa es obligatorio.');
+    }
+    const updated = await teamService.updateCompany(company.id, currentProfile.id, {
+      name: cleanName,
+      sector: sector.trim(),
+      mission: mission.trim(),
+      vision: vision.trim(),
+    });
+    set({ company: updated });
+    get().pushToast({
+      title: 'Datos institucionales actualizados',
+      description: 'Identidad, misión y visión sincronizadas con todo el equipo.',
+      tone: 'ok',
+    });
+  },
+
   createDepartment: async (name, description) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || currentProfile.role !== 'gerente') return;
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!perms.manage_company && !perms.manage_team) return;
     const created = await teamService.createDepartment(company.id, currentProfile.id, {
       name,
       description,
@@ -649,8 +1146,10 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   updateDepartment: async (id, patch) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || currentProfile.role !== 'gerente') return;
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!perms.manage_company && !perms.manage_team) return;
     const updated = await teamService.updateDepartment(company.id, currentProfile.id, id, patch);
     set((s) => ({
       departments: s.departments.map((d) => (d.id === id ? updated : d)),
@@ -659,42 +1158,320 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   deleteDepartment: async (dept) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || currentProfile.role !== 'gerente') return;
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!perms.manage_company && !perms.manage_team) return;
     await teamService.deleteDepartment(company.id, currentProfile.id, dept.id, dept.name);
     set((s) => ({ departments: s.departments.filter((d) => d.id !== dept.id) }));
     get().pushToast({ title: `Departamento "${dept.name}" eliminado`, tone: 'neutral' });
   },
 
-  createTeamMember: async (payload) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || currentProfile.role !== 'gerente') {
-      throw new Error('Solo la Gerencia puede registrar nuevos miembros.');
+  createCompanyRole: async (payload) => {
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) {
+      throw new Error('No hay una empresa activa.');
     }
-    const created = await teamService.createTeamMember(company.id, currentProfile, payload);
-    set((s) => ({ profiles: [...s.profiles, created] }));
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    const owner = isCompanyOwner(currentProfile, company);
+    const perms = resolveUserPermissions(currentProfile, sorted, company);
+    if (!perms.manage_roles && !owner) {
+      throw new Error('No tienes permiso para crear roles.');
+    }
+
+    const actorRank = getRoleRankOrder(currentProfile, sorted, company);
+    const desiredRank = payload.rank_order ?? payload.hierarchy_level;
+    if (!owner && desiredRank >= actorRank) {
+      throw new Error('No puedes crear un rol con rango igual o superior al tuyo.');
+    }
+
+    // Evita escalación de permisos en creación para roles no-propietarios
+    const baseDefault =
+      desiredRank >= 80 ? 'gerente' : desiredRank >= 40 ? 'jefe' : 'operario';
+    const baseSeed: RolePermissions = {
+      ...DEFAULT_ROLE_PERMISSIONS[baseDefault],
+      ...(payload.permissions ?? {}),
+    };
+    const sanitizedPerms: Partial<RolePermissions> = owner
+      ? payload.permissions ?? baseSeed
+      : (PERMISSION_KEYS.reduce<Partial<RolePermissions>>((acc, k) => {
+          acc[k] = k === 'delegate_gerencia' ? false : Boolean(baseSeed[k] && perms[k]);
+          return acc;
+        }, {}));
+
+    const created = await rolesService.createCompanyRole(company.id, currentProfile.id, {
+      ...payload,
+      rank_order: desiredRank,
+      permissions: sanitizedPerms,
+    });
+
+    if (payload.insertIndex !== undefined && sorted.length > 0) {
+      const clampedIdx = Math.max(0, Math.min(sorted.length, payload.insertIndex));
+      const nextOrderIds = sorted.map((r) => r.id);
+      nextOrderIds.splice(clampedIdx, 0, created.id);
+      const nextList = [...sorted, created];
+      try {
+        const reordered = await rolesService.reorderCompanyRoles(
+          company.id,
+          currentProfile.id,
+          nextOrderIds,
+          nextList,
+          actorRank,
+          owner
+        );
+        set({ companyRoles: sortCompanyRolesByRank(reordered) });
+      } catch {
+        set((s) => ({
+          companyRoles: sortCompanyRolesByRank([...s.companyRoles, created]),
+        }));
+      }
+    } else {
+      set((s) => ({
+        companyRoles: sortCompanyRolesByRank([...s.companyRoles, created]),
+      }));
+    }
+
     get().pushToast({
-      title: `Miembro registrado: ${created.full_name}`,
-      description: `${created.employee_code} · ${created.job_title}`,
+      title: `Rol "${created.name}" creado`,
+      description: 'Ya puedes configurar sus permisos y asignarlo al equipo.',
       tone: 'ok',
     });
     return created;
   },
 
-  updateMemberProfile: async (userId, data) => {
-    const { company, currentProfile } = get();
+  updateCompanyRole: async (roleId, patch) => {
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return;
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    const target = sorted.find((r) => r.id === roleId);
+    if (!target) return;
+
+    if (!canManageRole(currentProfile, target, sorted, company)) {
+      get().pushToast({
+        title: 'Restricción jerárquica',
+        description: 'Este rol tiene una jerarquía igual o superior a la tuya.',
+        tone: 'danger',
+      });
+      return;
+    }
+
+    const nextPatch = { ...patch };
+    if (patch.permissions) {
+      for (const k of PERMISSION_KEYS) {
+        if (patch.permissions[k] !== target.permissions[k]) {
+          const check = canToggleRolePermission(currentProfile, target, k, sorted, company);
+          if (!check.allowed) {
+            get().pushToast({
+              title: 'Regla anti-escalación',
+              description: check.reason ?? 'No tienes autoridad para modificar este permiso.',
+              tone: 'danger',
+            });
+            return;
+          }
+        }
+      }
+    }
+
+    if (patch.manageable_role_ids) {
+      const lowerIdSet = new Set(getLowerRankedRoles(target, sorted).map((r) => r.id));
+      nextPatch.manageable_role_ids = patch.manageable_role_ids.filter((id) => lowerIdSet.has(id));
+    }
+
+    try {
+      const updated = await rolesService.updateCompanyRole(
+        company.id,
+        currentProfile.id,
+        target,
+        nextPatch
+      );
+      set((s) => ({
+        companyRoles: sortCompanyRolesByRank(
+          s.companyRoles.map((r) => (r.id === roleId ? updated : r))
+        ),
+      }));
+      get().pushToast({
+        title: `Configuración de "${updated.name}" actualizada`,
+        tone: 'ok',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo actualizar el rol',
+        description: err instanceof Error ? err.message : 'Verifica tu conexión.',
+        tone: 'danger',
+      });
+      throw err;
+    }
+  },
+
+  moveCompanyRoleRank: async (roleId, direction) => {
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    const idx = sorted.findIndex((r) => r.id === roleId);
+    if (idx < 0) return;
+
+    if (!canReorderRole(currentProfile, sorted, idx, direction, company)) {
+      get().pushToast({
+        title: 'Movimiento restringido',
+        description: 'No puedes mover roles por encima ni al nivel de tu propia jerarquía.',
+        tone: 'danger',
+      });
+      return;
+    }
+
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    const orderedIds = sorted.map((r) => r.id);
+    [orderedIds[idx], orderedIds[targetIdx]] = [orderedIds[targetIdx], orderedIds[idx]];
+
+    const owner = isCompanyOwner(currentProfile, company);
+    const actorRank = getRoleRankOrder(currentProfile, sorted, company);
+
+    try {
+      const reordered = await rolesService.reorderCompanyRoles(
+        company.id,
+        currentProfile.id,
+        orderedIds,
+        sorted,
+        actorRank,
+        owner
+      );
+      set({ companyRoles: sortCompanyRolesByRank(reordered) });
+      get().pushToast({
+        title: 'Jerarquía de roles actualizada',
+        tone: 'ok',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo reordenar el rango',
+        description: err instanceof Error ? err.message : 'Verifica permisos.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  deleteCompanyRole: async (role) => {
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    if (!canManageRole(currentProfile, role, sorted, company)) {
+      get().pushToast({
+        title: 'Restricción jerárquica',
+        description: 'Solo puedes eliminar roles personalizados inferiores a tu rango.',
+        tone: 'danger',
+      });
+      return;
+    }
+    try {
+      await rolesService.deleteCompanyRole(company.id, currentProfile.id, role);
+      set((s) => ({
+        companyRoles: sortCompanyRolesByRank(s.companyRoles.filter((r) => r.id !== role.id)),
+      }));
+      await get().refreshWorkspaceData();
+      get().pushToast({
+        title: `Rol "${role.name}" eliminado`,
+        description: 'Los colaboradores con este rol pasaron al rol Operario.',
+        tone: 'neutral',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo eliminar el rol',
+        description: err instanceof Error ? err.message : 'Verifica si es un rol predeterminado.',
+        tone: 'danger',
+      });
+      throw err;
+    }
+  },
+
+  deleteCompany: async (companyId) => {
+    await rolesService.deleteCompany(companyId);
+    teardownRealtime();
+    set({
+      authStatus: 'needs_onboarding',
+      currentProfile: null,
+      company: null,
+      departments: [],
+      companyRoles: [],
+      profiles: [],
+      objectives: [],
+      tasks: [],
+      taskChecklists: [],
+      taskEvidences: [],
+      taskComments: [],
+      chatChannels: [],
+      chatMembers: [],
+      chatMessages: [],
+      auditLogs: [],
+      attendanceLogs: [],
+      activeChannelId: null,
+      unreadByChannel: {},
+      lastDiagnosis: null,
+      realtimeConnected: false,
+      activeView: 'inicio',
+    });
+    get().pushToast({
+      title: 'Empresa eliminada permanentemente',
+      description: 'Se borraron los datos de la organización. Puedes crear o unirte a otra empresa.',
+      tone: 'neutral',
+    });
+  },
+
+  updateMemberProfile: async (userId, data) => {
+    const { company, currentProfile, companyRoles, profiles } = get();
+    if (!company || !currentProfile) return;
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    const perms = resolveUserPermissions(currentProfile, sorted, company);
+    const targetMember = profiles.find((p) => p.id === userId) ?? null;
+
+    if (targetMember) {
+      const touchesRole = data.role !== undefined || data.role_id !== undefined;
+      const otherKeys = Object.keys(data).filter((k) => k !== 'role' && k !== 'role_id');
+
+      if (touchesRole) {
+        if (!canManageTargetMember(currentProfile, targetMember, sorted, company, 'assign_role')) {
+          const msg = 'No tienes jerarquía suficiente para cambiar el rol de este colaborador.';
+          get().pushToast({ title: 'Restricción jerárquica', description: msg, tone: 'danger' });
+          throw new Error(msg);
+        }
+        if (sorted.length > 0) {
+          const assignable = getAssignableRolesForActor(currentProfile, sorted, company);
+          const nextRoleObj = data.role_id
+            ? sorted.find((r) => r.id === data.role_id)
+            : sorted.find((r) => r.base_type === data.role && r.is_default) ??
+              sorted.find((r) => r.base_type === data.role);
+          if (nextRoleObj && !assignable.some((r) => r.id === nextRoleObj.id)) {
+            const msg = `No tienes permiso para otorgar el rol "${nextRoleObj.name}".`;
+            get().pushToast({ title: 'Rol no permitido', description: msg, tone: 'danger' });
+            throw new Error(msg);
+          }
+        }
+      }
+
+      if (otherKeys.length > 0) {
+        const isSelfOwner = userId === currentProfile.id && isCompanyOwner(currentProfile, company);
+        if (
+          !isSelfOwner &&
+          !canManageTargetMember(currentProfile, targetMember, sorted, company, 'team')
+        ) {
+          const msg = 'Este colaborador tiene una jerarquía igual o superior a la tuya.';
+          get().pushToast({ title: 'Restricción jerárquica', description: msg, tone: 'danger' });
+          throw new Error(msg);
+        }
+      }
+    }
+
     try {
       const updated = await teamService.updateMemberProfile(
         company.id,
         currentProfile,
         userId,
-        data
+        data,
+        perms
       );
       set((s) => ({
         profiles: s.profiles.map((p) => (p.id === userId ? updated : p)),
         currentProfile: s.currentProfile?.id === userId ? updated : s.currentProfile,
       }));
+      void get().refreshWorkspaceData();
       get().pushToast({ title: `Ficha de ${updated.full_name} guardada`, tone: 'ok' });
     } catch (err) {
       get().pushToast({
@@ -702,18 +1479,21 @@ export const useStreStore = create<StreStore>((set, get) => ({
         description: err instanceof Error ? err.message : 'Verifica permisos.',
         tone: 'danger',
       });
+      throw err;
     }
   },
 
   updateMemberSchedule: async (userId, schedule) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
     try {
       const updated = await teamService.updateMemberSchedule(
         company.id,
         currentProfile,
         userId,
-        schedule
+        schedule,
+        perms
       );
       set((s) => ({
         profiles: s.profiles.map((p) => (p.id === userId ? updated : p)),
@@ -734,14 +1514,30 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   toggleMemberStatus: async (userId, isActive) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || currentProfile.role !== 'gerente') return;
+    const { company, currentProfile, companyRoles, profiles } = get();
+    if (!company || !currentProfile) return;
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    const perms = resolveUserPermissions(currentProfile, sorted, company);
+    const target = profiles.find((p) => p.id === userId) ?? null;
+    if (
+      target &&
+      !canManageTargetMember(currentProfile, target, sorted, company, 'status')
+    ) {
+      get().pushToast({
+        title: 'Restricción jerárquica',
+        description: 'No puedes suspender ni reactivar a un superior o al creador de la empresa.',
+        tone: 'danger',
+      });
+      return;
+    }
+    if (!perms.manage_team && !perms.manage_roles) return;
     try {
       const updated = await teamService.toggleMemberStatus(
         company.id,
         currentProfile,
         userId,
-        isActive
+        isActive,
+        perms
       );
       set((s) => ({
         profiles: s.profiles.map((p) => (p.id === userId ? updated : p)),
@@ -763,9 +1559,10 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   updateProfile: async (profileId, patch) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return;
-    if (currentProfile.role !== 'gerente' && currentProfile.id !== profileId) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!perms.manage_team && !perms.manage_roles && currentProfile.id !== profileId) return;
     const updated = await teamService.updateProfile(
       company.id,
       currentProfile.id,
@@ -779,36 +1576,150 @@ export const useStreStore = create<StreStore>((set, get) => ({
     get().pushToast({ title: `Perfil de ${updated.full_name} actualizado`, tone: 'ok' });
   },
 
+  updateOwnProfile: async (data) => {
+    const { currentProfile } = get();
+    if (!currentProfile) return;
+    try {
+      const updated = await teamService.updateOwnProfile(currentProfile.id, data);
+      set((s) => ({
+        profiles: s.profiles.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)),
+        currentProfile: updated,
+      }));
+      get().pushToast({
+        title: 'Datos personales guardados',
+        description: 'Tu perfil se actualizó correctamente.',
+        tone: 'ok',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo actualizar tu perfil',
+        description: err instanceof Error ? err.message : 'Verifica tu conexión.',
+        tone: 'danger',
+      });
+      throw err;
+    }
+  },
+
+  uploadOwnAvatar: async (file) => {
+    const { currentProfile } = get();
+    if (!currentProfile) return;
+    try {
+      const updated = await teamService.uploadAvatar(currentProfile.id, file);
+      set((s) => ({
+        profiles: s.profiles.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)),
+        currentProfile: updated,
+      }));
+      get().pushToast({
+        title: 'Foto de perfil actualizada',
+        tone: 'ok',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo subir la foto',
+        description: err instanceof Error ? err.message : 'Verifica el tamaño o formato de imagen.',
+        tone: 'danger',
+      });
+      throw err;
+    }
+  },
+
+  updateOwnPassword: async (newPassword) => {
+    try {
+      await authService.updatePassword(newPassword);
+      get().pushToast({
+        title: 'Contraseña actualizada',
+        description: 'Tu nueva contraseña ya está activa.',
+        tone: 'ok',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo cambiar la contraseña',
+        description: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        tone: 'danger',
+      });
+      throw err;
+    }
+  },
+
+  leaveCompany: async () => {
+    await teamService.leaveCompany();
+    teardownRealtime();
+    set({
+      authStatus: 'needs_onboarding',
+      currentProfile: null,
+      company: null,
+      departments: [],
+      companyRoles: [],
+      profiles: [],
+      objectives: [],
+      tasks: [],
+      taskChecklists: [],
+      taskEvidences: [],
+      taskComments: [],
+      chatChannels: [],
+      chatMembers: [],
+      chatMessages: [],
+      auditLogs: [],
+      attendanceLogs: [],
+      activeChannelId: null,
+      unreadByChannel: {},
+      lastDiagnosis: null,
+      realtimeConnected: false,
+      activeView: 'inicio',
+    });
+    get().pushToast({
+      title: 'Has salido de la empresa',
+      description: 'Puedes crear una nueva organización o unirte con un nuevo código.',
+      tone: 'neutral',
+    });
+  },
+
   deleteProfile: async (profile) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || currentProfile.role !== 'gerente') return;
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    if (!canManageTargetMember(currentProfile, profile, sorted, company, 'status')) {
+      get().pushToast({
+        title: 'Restricción jerárquica',
+        description: 'No puedes expulsar ni eliminar al creador o a un colaborador de igual o mayor jerarquía.',
+        tone: 'danger',
+      });
+      return;
+    }
     await teamService.deleteProfile(company.id, currentProfile.id, profile.id, profile.full_name);
     set((s) => ({ profiles: s.profiles.filter((p) => p.id !== profile.id) }));
     get().pushToast({ title: `${profile.full_name} removido del equipo`, tone: 'neutral' });
   },
 
   createObjective: async (payload) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || !canUserCreateObjective(currentProfile)) {
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) {
+      throw new Error('No hay sesión activa.');
+    }
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!canUserCreateObjective(currentProfile, perms)) {
       throw new Error('No tienes permiso para crear metas.');
     }
-    const created = await objectivesService.createObjective(company.id, currentProfile, payload);
+    const created = await objectivesService.createObjective(company.id, currentProfile, payload, perms);
     set((s) => ({ objectives: [...s.objectives, created] }));
     get().pushToast({ title: 'Meta registrada', description: created.title, tone: 'ok' });
     return created;
   },
 
   updateObjective: async (id, patch) => {
-    const { company, currentProfile, objectives, tasks, taskComments } = get();
+    const { company, currentProfile, companyRoles, objectives, tasks, taskComments } = get();
     const target = objectives.find((o) => o.id === id);
-    if (!company || !currentProfile || !target || !canUserEditObjective(currentProfile, target)) {
+    if (!company || !currentProfile || !target) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!canUserEditObjective(currentProfile, target, perms)) {
       return;
     }
     const updated = await objectivesService.updateObjective(
       company.id,
       currentProfile,
       target,
-      patch
+      patch,
+      perms
     );
     set((s) => ({
       objectives: deriveObjectivesWithLiveRisk(
@@ -821,9 +1732,11 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   deleteObjective: async (obj) => {
-    const { company, currentProfile } = get();
-    if (!company || !currentProfile || currentProfile.role !== 'gerente') return;
-    await objectivesService.deleteObjective(company.id, currentProfile, obj.id, obj.title);
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (!perms.manage_objectives) return;
+    await objectivesService.deleteObjective(company.id, currentProfile, obj.id, obj.title, perms);
     set((s) => ({
       objectives: s.objectives.filter((o) => o.id !== obj.id),
     }));
@@ -831,16 +1744,18 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   insertAITasksForObjective: async (objectiveId, tasks) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return;
     const selected = tasks.filter((t) => t.selected !== false);
     if (selected.length === 0) return;
 
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
     const inserted = await tasksService.createTasksBatch(
       company.id,
       currentProfile,
       objectiveId,
-      selected
+      selected,
+      perms
     );
     set((s) => ({ tasks: [...inserted, ...s.tasks] }));
     await get().refreshWorkspaceData();
@@ -852,9 +1767,10 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   createTask: async (payload) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return;
-    const created = await tasksService.createTask(company.id, currentProfile, payload);
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    const created = await tasksService.createTask(company.id, currentProfile, payload, perms);
     set((s) => ({ tasks: [created, ...s.tasks] }));
     await get().refreshWorkspaceData();
     get().pushToast({
@@ -865,16 +1781,21 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   reassignTask: async (taskId, assignedTo, departmentId) => {
-    const { currentProfile, tasks, profiles } = get();
+    const { company, currentProfile, companyRoles, tasks, profiles } = get();
     if (!currentProfile) return;
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
     try {
       const updated = await tasksService.updateTaskAssignment(
         currentProfile,
         task,
         assignedTo,
-        departmentId
+        departmentId,
+        perms,
+        profiles,
+        companyRoles,
+        company
       );
       const assignee = assignedTo ? profiles.find((p) => p.id === assignedTo) : null;
       set((s) => ({ tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)) }));
@@ -892,17 +1813,90 @@ export const useStreStore = create<StreStore>((set, get) => ({
     }
   },
 
+  reassignPendingTasks: async (fromUserId, toUserId) => {
+    const { company, currentProfile, companyRoles, tasks, profiles } = get();
+    if (!company || !currentProfile) return 0;
+    const fromProfile = profiles.find((p) => p.id === fromUserId);
+    const toProfile = profiles.find((p) => p.id === toUserId);
+    if (!fromProfile || !toProfile) return 0;
+
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    const candidateTasks = tasks.filter(
+      (t) => t.assigned_to === fromUserId && (t.status === 'pendiente' || t.status === 'en_curso')
+    );
+    try {
+      const updatedTasks = await tasksService.reassignPendingTasksBulk(
+        company.id,
+        currentProfile,
+        candidateTasks,
+        toProfile,
+        perms,
+        profiles,
+        companyRoles,
+        company
+      );
+      const updatedById = new Map(updatedTasks.map((t) => [t.id, t]));
+      set((s) => ({
+        tasks: s.tasks.map((t) => updatedById.get(t.id) ?? t),
+      }));
+      get().pushToast({
+        title: `${updatedTasks.length} ${updatedTasks.length === 1 ? 'tarea reasignada' : 'tareas reasignadas'}`,
+        description: `Transferidas de ${fromProfile.full_name} a ${toProfile.full_name}.`,
+        tone: 'ok',
+      });
+      void get().refreshWorkspaceData();
+      return updatedTasks.length;
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudieron reasignar los pendientes',
+        description: err instanceof Error ? err.message : 'Permiso insuficiente.',
+        tone: 'danger',
+      });
+      return 0;
+    }
+  },
+
   transitionTaskStatus: async (taskId, nextStatus) => {
-    const { currentProfile, tasks, objectives, taskComments, profiles } = get();
+    const { company, currentProfile, companyRoles, tasks, objectives, taskComments, profiles } = get();
     if (!currentProfile) return;
     const task = tasks.find((t) => t.id === taskId);
     if (!task || task.status === nextStatus) return;
 
-    // Interceptar entrega del operario: abrir modal obligatorio de Entrega y Evidencia
-    if (
-      currentProfile.role === 'operario' &&
-      (nextStatus === 'en_validacion' || nextStatus === 'completado')
-    ) {
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    const canManage = canUserManageTask(
+      currentProfile,
+      task,
+      profiles,
+      perms,
+      companyRoles,
+      company
+    );
+    if (!canManage) {
+      get().pushToast({
+        title: 'Acceso jerárquico restringido',
+        description: 'No puedes modificar ni validar tareas asignadas a tu mismo rango o superior.',
+        tone: 'danger',
+      });
+      return;
+    }
+
+    const canApprove = canUserApproveTask(currentProfile, task, profiles, perms, companyRoles, company);
+
+    if (!canApprove && nextStatus === 'completado') {
+      if (task.status === 'en_validacion') {
+        get().pushToast({
+          title: 'Validación jerárquica requerida',
+          description: 'Pendiente de validación por un superior jerárquico.',
+          tone: 'risk',
+        });
+        return;
+      }
+      set({ evidenceModalTaskId: taskId });
+      return;
+    }
+
+    // Interceptar entrega sin permiso de aprobación: abrir modal obligatorio de Entrega y Evidencia
+    if (!canApprove && nextStatus === 'en_validacion') {
       set({ evidenceModalTaskId: taskId });
       return;
     }
@@ -912,7 +1906,10 @@ export const useStreStore = create<StreStore>((set, get) => ({
         currentProfile,
         task,
         nextStatus,
-        profiles
+        profiles,
+        perms,
+        companyRoles,
+        company
       );
 
       const nextTasks = tasks.map((t) => (t.id === taskId ? updated : t));
@@ -933,7 +1930,7 @@ export const useStreStore = create<StreStore>((set, get) => ({
           title: 'Tarea aprobada y completada',
           description: updated.objective_id
             ? 'Avance de la meta y métricas de desempeño recalculados.'
-            : 'Aprobación registrada en PostgreSQL.',
+            : 'Aprobación registrada correctamente.',
           tone: 'ok',
         });
       }
@@ -948,36 +1945,79 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   submitTaskWithEvidence: async (taskId, files, note) => {
-    const { currentProfile, tasks, profiles } = get();
+    const { company, currentProfile, companyRoles, tasks, profiles } = get();
     if (!currentProfile) return;
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
 
-    const { task: updated, evidences } = await tasksService.submitTaskWithEvidence(
-      currentProfile,
-      task,
-      files,
-      note,
-      profiles
-    );
+    const queueOffline = async () => {
+      await enqueueOfflineAction({
+        id: `offline-ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'submit_evidence',
+        companyId: company?.id ?? currentProfile.company_id,
+        taskId,
+        actorId: currentProfile.id,
+        note,
+        files: files.map((f) => ({ name: f.name, type: f.type, blob: f })),
+        createdAt: new Date().toISOString(),
+      });
+      const count = await getPendingOfflineCount();
+      set((s) => ({
+        tasks: s.tasks.map((t) =>
+          t.id === taskId ? { ...t, status: 'en_validacion' } : t
+        ),
+        evidenceModalTaskId: null,
+        pendingOfflineCount: count,
+      }));
+      get().pushToast({
+        title: 'Evidencia guardada sin conexión',
+        description: `${files.length} captura(s) en cola local. Se subirán automáticamente al volver internet.`,
+        tone: 'risk',
+      });
+    };
 
-    const directSup = getDirectSupervisor(profiles, updated.assigned_to ?? currentProfile.id);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await queueOffline();
+      return;
+    }
 
-    set((s) => ({
-      tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
-      taskEvidences: [...evidences, ...s.taskEvidences],
-      evidenceModalTaskId: null,
-    }));
+    try {
+      const { task: updated, evidences } = await tasksService.submitTaskWithEvidence(
+        currentProfile,
+        task,
+        files,
+        note,
+        profiles,
+        perms,
+        companyRoles,
+        company
+      );
 
-    get().pushToast({
-      title: 'Evidencia enviada a validación',
-      description: directSup
-        ? `${evidences.length} captura(s) adjunta(s). Notificado a ${directSup.full_name}.`
-        : `${evidences.length} captura(s) adjunta(s). En espera de aprobación de Jefatura/Gerencia.`,
-      tone: 'ok',
-    });
+      const directSup = getDirectSupervisor(profiles, updated.assigned_to ?? currentProfile.id);
 
-    void get().refreshWorkspaceData();
+      set((s) => ({
+        tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
+        taskEvidences: [...evidences, ...s.taskEvidences],
+        evidenceModalTaskId: null,
+      }));
+
+      get().pushToast({
+        title: 'Evidencia enviada a validación',
+        description: directSup
+          ? `${evidences.length} captura(s) adjunta(s). Notificado a ${directSup.full_name}.`
+          : `${evidences.length} captura(s) adjunta(s). En espera de aprobación de Jefatura/Gerencia.`,
+        tone: 'ok',
+      });
+
+      void get().refreshWorkspaceData();
+    } catch (err) {
+      if (isNetworkOfflineError(err)) {
+        await queueOffline();
+        return;
+      }
+      throw err;
+    }
   },
 
   approveTask: async (taskId) => {
@@ -985,13 +2025,22 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   rejectTask: async (taskId, reason) => {
-    const { currentProfile, tasks, profiles } = get();
+    const { company, currentProfile, companyRoles, tasks, profiles } = get();
     if (!currentProfile) return;
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
 
     try {
-      const updated = await tasksService.rejectTask(currentProfile, task, reason, profiles);
+      const updated = await tasksService.rejectTask(
+        currentProfile,
+        task,
+        reason,
+        profiles,
+        perms,
+        companyRoles,
+        company
+      );
       set((s) => ({ tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)) }));
       void get().refreshWorkspaceData();
       get().pushToast({
@@ -1010,10 +2059,11 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   deleteTask: async (task) => {
-    const { currentProfile } = get();
+    const { company, currentProfile, companyRoles, profiles } = get();
     if (!currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
     try {
-      await tasksService.deleteTask(currentProfile, task);
+      await tasksService.deleteTask(currentProfile, task, perms, profiles, companyRoles, company);
       set((s) => ({ tasks: s.tasks.filter((t) => t.id !== task.id) }));
       void get().refreshWorkspaceData();
       get().pushToast({ title: 'Tarea eliminada', tone: 'neutral' });
@@ -1029,6 +2079,31 @@ export const useStreStore = create<StreStore>((set, get) => ({
   addTaskComment: async (taskId, type, content) => {
     const { currentProfile, tasks, objectives, taskComments } = get();
     if (!currentProfile) return;
+
+    const queueComment = async () => {
+      await enqueueOfflineAction({
+        id: `offline-cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'add_comment',
+        taskId,
+        authorId: currentProfile.id,
+        commentType: type,
+        content,
+        createdAt: new Date().toISOString(),
+      });
+      const count = await getPendingOfflineCount();
+      set({ pendingOfflineCount: count });
+      get().pushToast({
+        title: 'Comentario guardado sin conexión',
+        description: 'Se publicará automáticamente al recuperar internet.',
+        tone: 'risk',
+      });
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await queueComment();
+      return;
+    }
+
     try {
       const created = await tasksService.addTaskComment(taskId, currentProfile.id, type, content);
       const nextComments = [...taskComments, created];
@@ -1050,9 +2125,279 @@ export const useStreStore = create<StreStore>((set, get) => ({
         });
       }
     } catch (err) {
+      if (isNetworkOfflineError(err)) {
+        await queueComment();
+        return;
+      }
       get().pushToast({
         title: 'No se pudo publicar el mensaje',
         description: err instanceof Error ? err.message : 'Error al guardar comentario.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  addChecklistItem: async (taskId, title, isRequired = true) => {
+    const { taskChecklists } = get();
+    const existingCount = taskChecklists.filter((c) => c.task_id === taskId).length;
+    try {
+      const created = await tasksService.addChecklistItem(
+        taskId,
+        title,
+        isRequired,
+        existingCount
+      );
+      set((s) => ({ taskChecklists: [...s.taskChecklists, created] }));
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo agregar paso al checklist',
+        description: err instanceof Error ? err.message : 'Error de base de datos.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  toggleChecklistItem: async (itemId, isCompleted) => {
+    const { currentProfile, taskChecklists } = get();
+    if (!currentProfile) return;
+    // Optimistic update
+    set({
+      taskChecklists: taskChecklists.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              is_completed: isCompleted,
+              completed_by: isCompleted ? currentProfile.id : null,
+              completed_at: isCompleted ? new Date().toISOString() : null,
+            }
+          : it
+      ),
+    });
+    try {
+      const updated = await tasksService.toggleChecklistItem(
+        itemId,
+        isCompleted,
+        currentProfile.id
+      );
+      set((s) => ({
+        taskChecklists: s.taskChecklists.map((it) => (it.id === itemId ? updated : it)),
+      }));
+    } catch (err) {
+      // Revert on failure
+      set({ taskChecklists });
+      get().pushToast({
+        title: 'Error actualizando checklist',
+        description: err instanceof Error ? err.message : 'Verifica permisos.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  deleteChecklistItem: async (itemId) => {
+    const prev = get().taskChecklists;
+    set({ taskChecklists: prev.filter((it) => it.id !== itemId) });
+    try {
+      await tasksService.deleteChecklistItem(itemId);
+    } catch (err) {
+      set({ taskChecklists: prev });
+      get().pushToast({
+        title: 'No se pudo eliminar paso',
+        description: err instanceof Error ? err.message : 'Permiso insuficiente.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  checkInShift: async (notes = '') => {
+    const { company, currentProfile, attendanceLogs } = get();
+    if (!currentProfile) return;
+    const companyId = company?.id ?? currentProfile.company_id;
+    const existingOpen = getOpenShiftToday(attendanceLogs, currentProfile.id);
+    if (existingOpen) {
+      get().pushToast({
+        title: 'Ya tienes un turno iniciado hoy',
+        tone: 'neutral',
+      });
+      return;
+    }
+
+    const queueCheckIn = async () => {
+      const nowIso = new Date().toISOString();
+      await enqueueOfflineAction({
+        id: `offline-in-${Date.now()}`,
+        type: 'check_in',
+        companyId,
+        userId: currentProfile.id,
+        notes,
+        timestampIso: nowIso,
+        createdAt: nowIso,
+      });
+      const count = await getPendingOfflineCount();
+      const localLog: AttendanceLog = {
+        id: `offline-${Date.now()}`,
+        company_id: companyId,
+        user_id: currentProfile.id,
+        work_date: nowIso.slice(0, 10),
+        check_in_at: nowIso,
+        check_out_at: null,
+        scheduled_start: currentProfile.shift_start,
+        scheduled_end: currentProfile.shift_end,
+        late_minutes: 0,
+        worked_minutes: null,
+        device_info: 'Sin conexión (Local)',
+        notes,
+        created_at: nowIso,
+      };
+      set((s) => ({
+        attendanceLogs: [localLog, ...s.attendanceLogs],
+        pendingOfflineCount: count,
+      }));
+      get().pushToast({
+        title: 'Entrada guardada sin conexión',
+        description: 'Se sincronizará automáticamente al volver internet.',
+        tone: 'risk',
+      });
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await queueCheckIn();
+      return;
+    }
+
+    try {
+      const created = await attendanceService.checkIn(companyId, currentProfile, notes);
+      set((s) => ({ attendanceLogs: [created, ...s.attendanceLogs] }));
+      get().pushToast({
+        title:
+          created.late_minutes > 0
+            ? `Turno iniciado (+${created.late_minutes} min tardanza)`
+            : 'Turno iniciado puntual',
+        description: `Entrada registrada a las ${new Date(created.check_in_at).toLocaleTimeString(
+          'es-PE',
+          { hour: '2-digit', minute: '2-digit' }
+        )}.`,
+        tone: created.late_minutes > 0 ? 'risk' : 'ok',
+      });
+    } catch (err) {
+      if (isNetworkOfflineError(err)) {
+        await queueCheckIn();
+        return;
+      }
+      get().pushToast({
+        title: 'No se pudo marcar entrada',
+        description: err instanceof Error ? err.message : 'Verifica migración SQL.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  checkOutShift: async (notes = '') => {
+    const { company, currentProfile, attendanceLogs } = get();
+    if (!currentProfile) return;
+    const companyId = company?.id ?? currentProfile.company_id;
+    const openLog = getOpenShiftToday(attendanceLogs, currentProfile.id);
+    if (!openLog) {
+      get().pushToast({ title: 'No hay un turno abierto para finalizar hoy', tone: 'neutral' });
+      return;
+    }
+
+    const queueCheckOut = async () => {
+      const nowIso = new Date().toISOString();
+      await enqueueOfflineAction({
+        id: `offline-out-${Date.now()}`,
+        type: 'check_out',
+        companyId,
+        userId: currentProfile.id,
+        logId: openLog.id,
+        notes,
+        timestampIso: nowIso,
+        createdAt: nowIso,
+      });
+      const count = await getPendingOfflineCount();
+      set((s) => ({
+        attendanceLogs: s.attendanceLogs.map((l) =>
+          l.id === openLog.id ? { ...l, check_out_at: nowIso } : l
+        ),
+        pendingOfflineCount: count,
+      }));
+      get().pushToast({
+        title: 'Salida guardada sin conexión',
+        description: 'Se registrará en Supabase al recuperar señal.',
+        tone: 'risk',
+      });
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await queueCheckOut();
+      return;
+    }
+
+    try {
+      const updated = await attendanceService.checkOut(
+        companyId,
+        currentProfile,
+        openLog,
+        notes
+      );
+      set((s) => ({
+        attendanceLogs: s.attendanceLogs.map((l) => (l.id === openLog.id ? updated : l)),
+      }));
+      get().pushToast({
+        title: 'Turno finalizado',
+        description: 'Tu salida fue registrada correctamente.',
+        tone: 'ok',
+      });
+    } catch (err) {
+      if (isNetworkOfflineError(err)) {
+        await queueCheckOut();
+        return;
+      }
+      get().pushToast({
+        title: 'No se pudo marcar salida',
+        description: err instanceof Error ? err.message : 'Error al registrar salida.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  closeMemberShift: async (logId) => {
+    const { company, currentProfile, companyRoles, attendanceLogs, profiles } = get();
+    if (!company || !currentProfile) return;
+    const activeLog = attendanceLogs.find((l) => l.id === logId);
+    if (!activeLog || activeLog.check_out_at) return;
+
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    const canClose =
+      perms.manage_team || perms.view_all_kpis || isCompanyOwner(currentProfile, company);
+    if (!canClose) {
+      get().pushToast({
+        title: 'Permiso insuficiente',
+        description: 'No tienes permiso para cerrar turnos de otros colaboradores.',
+        tone: 'danger',
+      });
+      return;
+    }
+
+    const member = profiles.find((p) => p.id === activeLog.user_id);
+    try {
+      const updated = await attendanceService.closeMemberShift(
+        company.id,
+        currentProfile,
+        activeLog,
+        member?.full_name ?? 'Colaborador'
+      );
+      set((s) => ({
+        attendanceLogs: s.attendanceLogs.map((l) => (l.id === logId ? updated : l)),
+      }));
+      get().pushToast({
+        title: 'Turno cerrado',
+        description: `${member?.full_name ?? 'Colaborador'} · salida registrada.`,
+        tone: 'ok',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo cerrar el turno',
+        description: err instanceof Error ? err.message : 'Error al actualizar asistencia.',
         tone: 'danger',
       });
     }
@@ -1069,13 +2414,16 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   createChatChannel: async (payload) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return null;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
     try {
       const { channel, members } = await chatService.createChannel(
         company.id,
         currentProfile,
-        payload
+        payload,
+        perms,
+        company
       );
       set((s) => ({
         chatChannels: [...s.chatChannels, channel],
@@ -1099,14 +2447,17 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   updateChatChannel: async (channelId, patch) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles } = get();
     if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
     try {
       const updated = await chatService.updateChannel(
         company.id,
         currentProfile,
         channelId,
-        patch
+        patch,
+        perms,
+        company
       );
       set((s) => ({
         chatChannels: s.chatChannels.map((c) => (c.id === channelId ? updated : c)),
@@ -1121,11 +2472,59 @@ export const useStreStore = create<StreStore>((set, get) => ({
     }
   },
 
-  deleteChatChannel: async (channel) => {
-    const { company, currentProfile } = get();
+  toggleChannelPoster: async (channelId, userId) => {
+    const { company, currentProfile, chatChannels, profiles } = get();
     if (!company || !currentProfile) return;
+    const channel = chatChannels.find((c) => c.id === channelId);
+    if (!channel) return;
+
+    if (!canManageAnnouncementPosters(currentProfile, channel, company)) {
+      get().pushToast({
+        title: 'Acceso restringido',
+        description: 'Solo el creador del canal o el creador de la empresa pueden modificar quién publica anuncios.',
+        tone: 'danger',
+      });
+      return;
+    }
+
+    const willAllow = !channel.allowed_posters.includes(userId);
+    const nextPosters = willAllow
+      ? [...channel.allowed_posters, userId]
+      : channel.allowed_posters.filter((id) => id !== userId);
+
     try {
-      await chatService.deleteChannel(company.id, currentProfile, channel);
+      const updated = await chatService.updateChannelAllowedPosters(
+        company.id,
+        currentProfile,
+        channel,
+        nextPosters,
+        company
+      );
+      set((s) => ({
+        chatChannels: s.chatChannels.map((c) => (c.id === channelId ? updated : c)),
+      }));
+      const targetUser = profiles.find((p) => p.id === userId);
+      get().pushToast({
+        title: willAllow
+          ? `${targetUser?.full_name ?? 'Miembro'} autorizado para anunciar`
+          : `Permiso de anuncio revocado a ${targetUser?.full_name ?? 'miembro'}`,
+        tone: 'ok',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: 'No se pudo actualizar el permiso',
+        description: err instanceof Error ? err.message : 'Error de base de datos.',
+        tone: 'danger',
+      });
+    }
+  },
+
+  deleteChatChannel: async (channel) => {
+    const { company, currentProfile, companyRoles } = get();
+    if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    try {
+      await chatService.deleteChannel(company.id, currentProfile, channel, perms, company);
       set((s) => {
         const remaining = s.chatChannels.filter((c) => c.id !== channel.id);
         return {
@@ -1147,14 +2546,17 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   addChatMember: async (channelId, userId) => {
-    const { company, currentProfile, profiles } = get();
+    const { company, currentProfile, companyRoles, profiles } = get();
     if (!company || !currentProfile) return;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
     try {
       const member = await chatService.addChannelMember(
         company.id,
         currentProfile,
         channelId,
-        userId
+        userId,
+        perms,
+        company
       );
       const user = profiles.find((p) => p.id === userId);
       set((s) => ({
@@ -1178,13 +2580,40 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   removeChatMember: async (channelId, userId) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles, profiles } = get();
     if (!company || !currentProfile) return;
+    const sorted = sortCompanyRolesByRank(companyRoles);
+    const perms = resolveUserPermissions(currentProfile, sorted, company);
+    const targetMember = profiles.find((p) => p.id === userId) ?? null;
+    if (
+      userId !== currentProfile.id &&
+      targetMember &&
+      !canManageTargetMember(currentProfile, targetMember, sorted, company, 'channel_remove')
+    ) {
+      get().pushToast({
+        title: 'Restricción jerárquica',
+        description: 'No puedes expulsar del canal al creador ni a alguien con rango igual o superior.',
+        tone: 'danger',
+      });
+      return;
+    }
     try {
-      await chatService.removeChannelMember(company.id, currentProfile, channelId, userId);
+      await chatService.removeChannelMember(
+        company.id,
+        currentProfile,
+        channelId,
+        userId,
+        perms,
+        company
+      );
       set((s) => ({
         chatMembers: s.chatMembers.filter(
           (m) => !(m.channel_id === channelId && m.user_id === userId)
+        ),
+        chatChannels: s.chatChannels.map((c) =>
+          c.id === channelId
+            ? { ...c, allowed_posters: c.allowed_posters.filter((id) => id !== userId) }
+            : c
         ),
       }));
       get().pushToast({ title: 'Participante removido del canal', tone: 'neutral' });
@@ -1198,8 +2627,16 @@ export const useStreStore = create<StreStore>((set, get) => ({
   },
 
   sendChatMessage: async (channelId, payload) => {
-    const { company, currentProfile } = get();
+    const { company, currentProfile, companyRoles, chatChannels, chatMembers } = get();
     if (!company || !currentProfile) return;
+
+    const channel = chatChannels.find((c) => c.id === channelId) ?? null;
+    const perms = resolveUserPermissions(currentProfile, companyRoles, company);
+    if (channel && !canUserPostInChannel(currentProfile, channel, chatMembers, company, perms)) {
+      throw new Error(
+        'Canal de solo lectura · Solo administradores autorizados pueden publicar anuncios.'
+      );
+    }
 
     let attachmentUrl: string | null = null;
     if (payload.imageFile) {

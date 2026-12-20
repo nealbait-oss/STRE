@@ -111,4 +111,19 @@ export const authService = {
     if (error) throw new Error(error.message);
     return String(data);
   },
+
+  async updatePassword(newPassword: string): Promise<void> {
+    if (newPassword.length < 6) {
+      throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+    }
+    const supabase = getSupabaseClient();
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) throw new Error(error.message);
+  },
+
+  async leaveCompany(): Promise<void> {
+    const supabase = getSupabaseClient();
+    const { error } = await supabase.rpc('leave_company');
+    if (error) throw new Error(error.message);
+  },
 };

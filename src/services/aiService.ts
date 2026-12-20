@@ -91,7 +91,7 @@ async function callProviderJson(
 ): Promise<Record<string, unknown>> {
   if (!config.apiKey.trim()) {
     throw new Error(
-      'No hay una API Key de IA configurada. Configura VITE_AI_API_KEY en .env o ingrésala en Configuración → Motor de IA.'
+      'Servicio de IA no disponible. Configura VITE_AI_API_KEY en tu entorno (.env).'
     );
   }
 

@@ -1,5 +1,35 @@
 export type UserRole = 'gerente' | 'jefe' | 'operario';
 
+export type RoleBaseType = 'gerente' | 'jefe' | 'operario' | 'custom';
+
+export interface RolePermissions {
+  manage_company: boolean;
+  manage_roles: boolean;
+  delegate_gerencia: boolean;
+  manage_team: boolean;
+  assign_roles: boolean;
+  manage_objectives: boolean;
+  assign_tasks: boolean;
+  approve_tasks: boolean;
+  manage_channels: boolean;
+  view_all_kpis: boolean;
+  view_activity: boolean;
+}
+
+export interface CompanyRole {
+  id: string;
+  company_id: string;
+  name: string;
+  base_type: RoleBaseType;
+  is_default: boolean;
+  hierarchy_level: number;
+  rank_order: number;
+  manageable_role_ids: string[];
+  has_explicit_manageable_scope?: boolean;
+  permissions: RolePermissions;
+  created_at: string;
+}
+
 export type MetricUnit = '%' | 'unidades' | 'moneda';
 
 export type ObjectiveStatus = 'active' | 'at_risk' | 'completed';
@@ -8,19 +38,22 @@ export type TaskPriority = 'baja' | 'media' | 'alta';
 
 export type TaskStatus = 'pendiente' | 'en_curso' | 'en_validacion' | 'completado';
 
+export type TaskRecurrence = 'none' | 'daily' | 'weekly' | 'monthly';
+
 export type CommentType = 'comentario' | 'sugerencia' | 'bloqueo';
 
-export type StreView = 'inicio' | 'metas' | 'tareas' | 'equipo' | 'canales';
+export type StreView = 'inicio' | 'metas' | 'tareas' | 'equipo' | 'canales' | 'perfil';
 
-export type OrgSection = 'hierarchy' | 'structure' | 'departments' | 'matrix';
+export type OrgSection = 'hierarchy' | 'structure' | 'departments' | 'attendance';
 
-export type ControlSection = 'dashboard' | 'areas' | 'logs';
+export type ControlSection = 'dashboard' | 'logs';
 
 export type AIProvider = 'groq' | 'gemini' | 'openai' | 'deepseek';
 
 /** 1. companies */
 export interface Company {
   id: string;
+  owner_id: string | null;
   name: string;
   sector: string;
   mission: string;
@@ -37,7 +70,7 @@ export interface Department {
   created_at: string;
 }
 
-/** 3. profiles (linked to auth.users + dossier & schedule) */
+/** 3. profiles (linked to auth.users + role_id + dossier & schedule) */
 export interface UserProfile {
   id: string;
   company_id: string;
@@ -47,6 +80,7 @@ export interface UserProfile {
   employee_code: string;
   job_title: string;
   role: UserRole;
+  role_id: string | null;
   reports_to: string | null;
   responsibilities: string[];
   phone: string;
@@ -58,6 +92,7 @@ export interface UserProfile {
   work_days: string[];
   shift_start: string; // 'HH:MM'
   shift_end: string; // 'HH:MM'
+  avatar_url: string;
   is_active: boolean;
   created_at: string;
 }
@@ -96,6 +131,23 @@ export interface Task {
   submitted_for_validation_at: string | null;
   rejection_count: number;
   due_date: string; // YYYY-MM-DD
+  due_time?: string | null; // HH:MM
+  recurrence_rule?: TaskRecurrence;
+  parent_recurring_id?: string | null;
+  sla_hours?: number;
+  completed_at: string | null;
+  created_at: string;
+}
+
+/** 5B. task_checklists */
+export interface TaskChecklistItem {
+  id: string;
+  task_id: string;
+  title: string;
+  is_completed: boolean;
+  is_required: boolean;
+  position: number;
+  completed_by: string | null;
   completed_at: string | null;
   created_at: string;
 }
@@ -120,6 +172,8 @@ export interface TaskComment {
   created_at: string;
 }
 
+export type ChatChannelType = 'messages' | 'announcements';
+
 /** 8. chat_channels */
 export interface ChatChannel {
   id: string;
@@ -127,6 +181,8 @@ export interface ChatChannel {
   department_id: string | null;
   name: string;
   description: string;
+  channel_type: ChatChannelType;
+  allowed_posters: string[];
   created_by: string | null;
   created_at: string;
 }
@@ -159,6 +215,35 @@ export interface AuditLog {
   entity_type: string;
   entity_id: string | null;
   created_at: string;
+}
+
+/** 12. attendance_logs */
+export interface AttendanceLog {
+  id: string;
+  company_id: string;
+  user_id: string;
+  work_date: string; // YYYY-MM-DD
+  check_in_at: string;
+  check_out_at: string | null;
+  scheduled_start: string | null;
+  scheduled_end: string | null;
+  late_minutes: number;
+  worked_minutes: number | null;
+  device_info: string;
+  notes: string;
+  auto_closed?: boolean;
+  created_at: string;
+}
+
+/** Alertas de vencimiento y SLA */
+export interface SlaAlert {
+  id: string;
+  kind: 'due_soon' | 'stalled_validation' | 'missing_checkin';
+  severity: 'warn' | 'danger';
+  title: string;
+  subtitle: string;
+  taskId?: string;
+  userId?: string;
 }
 
 /** Structured AI Contracts */
