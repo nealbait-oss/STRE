@@ -12,6 +12,27 @@ Plataforma empresarial multi-tenant para **gestión operativa, control de tareas
 
 ---
 
+## Capturas de Pantalla
+
+### Panel de Inicio y KPIs en Tiempo Real (Escritorio / Windows `.exe`)
+![Panel de Inicio STRE](docs/screenshots/desktop-dashboard.png)
+
+### Validación de Tareas con Evidencia Fotográfica, Sello Temporal y Comparador de Entregas
+![Detalle de Tarea y Evidencias](docs/screenshots/desktop-tasks-evidence.png)
+
+### Jerarquía de Roles y Permisos Granulares (Estilo Discord)
+![Configuración de Roles y Permisos RBAC](docs/screenshots/desktop-rbac-roles.png)
+
+### Gobernanza de Canales (`Mensajes` vs. `Anuncios`)
+![Canales de Anuncios](docs/screenshots/desktop-channels-announcements.png)
+
+### Vista Móvil PWA (`< 768px` con Barra de Navegación Inferior)
+<p align="center">
+  <img src="docs/screenshots/mobile-pwa-dashboard.png" alt="STRE Vista Móvil PWA" width="300" />
+</p>
+
+---
+
 ## Características Principales
 
 ### 1. Seguridad RBAC Jerárquica Anti-Escalación (Estilo Discord)
